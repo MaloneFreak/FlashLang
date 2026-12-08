@@ -1,5 +1,5 @@
 {
-  "name": "flashgerman-web-build",
+  "name": "flashlang-web-build",
   "private": true,
   "description": "Gera o CSS (Tailwind) e copia fontes/ícones para a pasta web/. Só é necessário para quem for alterar a interface.",
   "scripts": {

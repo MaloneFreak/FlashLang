@@ -1,15 +1,25 @@
-import { escapeHtml, buildAnkiCsv, buildTsv } from './anki.js';
+import {
+    escapeHtml,
+    buildAnkiCsv,
+    buildTsv,
+    ankiCsvFilename,
+    cardPhrase,
+    cardTranslation,
+    cardLanguage,
+} from './anki.js';
 
 // ---------------------------------------------------------------------------
 // Básico
 
-const TOKEN = document.querySelector('meta[name="fg-token"]')?.content || '';
-const VERSION = document.querySelector('meta[name="fg-version"]')?.content || '';
+const TOKEN = document.querySelector('meta[name="fl-token"]')?.content
+    || document.querySelector('meta[name="fg-token"]')?.content || '';
+const VERSION = document.querySelector('meta[name="fl-version"]')?.content
+    || document.querySelector('meta[name="fg-version"]')?.content || '';
 const CLIENT_ID = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2));
 const $ = (id) => document.getElementById(id);
 
 async function api(path, { method = 'GET', body } = {}) {
-    const opts = { method, headers: { 'X-FG-Token': TOKEN } };
+    const opts = { method, headers: { 'X-FL-Token': TOKEN } };
     if (body !== undefined) {
         opts.headers['Content-Type'] = 'application/json';
         opts.body = typeof body === 'string' ? body : JSON.stringify(body);
@@ -18,7 +28,7 @@ async function api(path, { method = 'GET', body } = {}) {
     try {
         res = await fetch(path, opts);
     } catch {
-        throw new Error('O FlashGerman parou de responder. Feche esta janela e abra o programa de novo.');
+        throw new Error('O FlashLang parou de responder. Feche esta janela e abra o programa de novo.');
     }
     const text = await res.text();
     let data = null;
@@ -29,10 +39,17 @@ async function api(path, { method = 'GET', body } = {}) {
 
 const storage = {
     get(key, fallback) {
-        try { const v = localStorage.getItem('fg.' + key); return v === null ? fallback : JSON.parse(v); } catch { return fallback; }
+        try {
+            const v = localStorage.getItem('fl.' + key);
+            if (v !== null) return JSON.parse(v);
+            const legacy = localStorage.getItem('fg.' + key);
+            return legacy === null ? fallback : JSON.parse(legacy);
+        } catch {
+            return fallback;
+        }
     },
     set(key, value) {
-        try { localStorage.setItem('fg.' + key, JSON.stringify(value)); } catch { /* armazenamento indisponível */ }
+        try { localStorage.setItem('fl.' + key, JSON.stringify(value)); } catch { /* armazenamento indisponível */ }
     },
 };
 
@@ -73,19 +90,6 @@ function openExternal(url) {
 // ---------------------------------------------------------------------------
 // Estado
 
-const THEMES = [
-    { key: 'supermarkt', label: '🛒 Einkauf & Supermarkt (Supermercado)', prompt: 'Einkauf & Supermarkt: compras no supermercado, padaria, caixa, devolução de garrafas (Pfand)', tag: 'Supermercado' },
-    { key: 'restaurant', label: '☕ Café & Restaurant (Restaurante e Pedidos)', prompt: 'Café & Restaurant: pedir comida e bebida, reservar mesa, pedir a conta, gorjeta', tag: 'Restaurante_Café' },
-    { key: 'arzt', label: '👨‍⚕️ Arzt & Gesundheit (Médico e Farmácia)', prompt: 'Arzt & Gesundheit: marcar consulta, descrever sintomas, farmácia (Apotheke), atestado (Krankschreibung)', tag: 'Médico_Saúde' },
-    { key: 'verkehr', label: '🚆 Unterwegs & Transport (Ônibus, Trem e Rua)', prompt: 'Unterwegs & Transport: ônibus, trem (Deutsche Bahn), atrasos, passagens, pedir direções na rua', tag: 'Transporte_Rua' },
-    { key: 'arbeit', label: '💼 Arbeit & Büro (Trabalho e Escritório)', prompt: 'Arbeit & Büro: reuniões, e-mails, colegas, pedir ajuda, prazos no escritório', tag: 'Trabalho_Büro' },
-    { key: 'wohnung', label: '🏡 Wohnung & Nachbarn (Aluguel e Vizinhos)', prompt: 'Wohnung & Nachbarn: aluguel, proprietário (Vermieter), vizinhos, lixo e reciclagem, consertos', tag: 'Moradia_Wohnung' },
-    { key: 'freizeit', label: '🍻 Freizeit & Freunde (Lazer e Conversa Leve)', prompt: 'Freizeit & Freunde: combinar programas, bares, esportes, conversa leve com amigos', tag: 'Lazer_Amigos' },
-    { key: 'smalltalk', label: '💬 Smalltalk & Floskeln (Expressões do Dia a Dia)', prompt: 'Smalltalk & Floskeln: expressões prontas, reações, gírias leves e frases feitas do dia a dia', tag: 'Smalltalk_Gírias' },
-    { key: 'behoerde', label: '🏛️ Bürgeramt & Behörden (Burocracia e Documentos)', prompt: 'Bürgeramt & Behörden: registro de endereço (Anmeldung), documentos, agendamentos, formulários', tag: 'Burocracia_Behörde' },
-    { key: 'custom', label: '✨ Tema personalizado…', prompt: '', tag: 'Personalizado' },
-];
-
 const PHASES = {
     preparing: ['Preparando o pedido…', 'Montando as instruções para a IA.'],
     loading_model: ['Carregando a IA local…', 'Na primeira geração depois de abrir o app, o modelo é carregado na memória. Isso pode levar até 1 minuto.'],
@@ -98,6 +102,11 @@ const PHASES = {
 const state = {
     app: null,
     catalog: null,
+    languages: [],
+    nativeLanguages: [],
+    targetLanguage: 'de',
+    nativeLanguage: 'pt-BR',
+    deckScope: storage.get('deckScope', 'current'), // 'current' ou 'all'
     deck: [],
     view: storage.get('view', 'grid'),
     selectedProvider: null,
@@ -108,6 +117,33 @@ const state = {
     lastParams: null,
     installPoll: null,
 };
+
+function languageByCode(code) {
+    return state.languages.find((l) => l.code === code) || state.languages[0] || null;
+}
+
+function currentLanguage() {
+    return languageByCode(state.targetLanguage);
+}
+
+function currentNativeLanguage() {
+    return state.nativeLanguages.find((n) => n.code === state.nativeLanguage)
+        || state.nativeLanguages[0]
+        || { code: 'pt-BR', name: 'Português (Brasil)', short_name: 'PT-BR', flag: '🇧🇷', enabled: true };
+}
+
+function normalizeClientCard(c) {
+    const phrase = cardPhrase(c).trim();
+    const translation = cardTranslation(c).trim();
+    const language = cardLanguage(c);
+    return {
+        ...c,
+        phrase,
+        translation,
+        language,
+        native_language: c.native_language || 'pt-BR',
+    };
+}
 
 // ---------------------------------------------------------------------------
 // Navegação entre telas
@@ -145,6 +181,13 @@ function renderHeader() {
     const label = engineLabel();
     $('enginePillText').textContent = label ? label.text : 'IA não configurada';
     $('enginePillIcon').className = `fa-solid ${label ? label.icon : 'fa-triangle-exclamation'} text-amber-400`;
+    const lang = currentLanguage();
+    const native = currentNativeLanguage();
+    if (lang) {
+        $('headerLangBadge').textContent = lang.short_code || 'FL';
+        $('headerLangPair').textContent = `${lang.flag} ➔ ${native.flag}`;
+        $('byeFarewell').textContent = lang.farewell || 'Até logo! 👋';
+    }
     const upd = state.app?.update;
     if (upd?.available) {
         $('updateVersion').textContent = upd.latest;
@@ -156,6 +199,97 @@ function renderChoose() {
     const label = engineLabel();
     $('currentConfigBox').classList.toggle('hidden', !label);
     if (label) $('currentConfigText').textContent = label.text;
+}
+
+// ---------------------------------------------------------------------------
+// Idiomas: seletores e sincronização com a interface
+
+function renderLanguageSelectors() {
+    const container = $('targetLangSelector');
+    container.innerHTML = state.languages.map((l) => {
+        const active = l.code === state.targetLanguage;
+        return `
+        <button type="button" data-lang="${escapeHtml(l.code)}" role="radio" aria-checked="${active ? 'true' : 'false'}" title="${escapeHtml(`${l.name} (${l.native_name})`)}"
+            class="flex flex-col items-center justify-center py-2 px-1 rounded-xl border text-center transition ${active
+                ? 'bg-amber-500/15 border-amber-400 text-amber-300 shadow-sm shadow-amber-500/10'
+                : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-600 hover:text-slate-200'}">
+            <span class="text-base leading-none">${escapeHtml(l.flag)}</span>
+            <span class="text-[11px] font-bold tracking-wide mt-1">${escapeHtml(l.short_code)}</span>
+        </button>`;
+    }).join('');
+
+    const nativeSel = $('nativeLangSelect');
+    nativeSel.innerHTML = state.nativeLanguages.map((n) => (
+        `<option value="${escapeHtml(n.code)}" ${n.enabled ? '' : 'disabled'}>${escapeHtml(n.flag)} ${escapeHtml(n.name)}</option>`
+    )).join('');
+    nativeSel.value = state.nativeLanguage;
+    const enabledCount = state.nativeLanguages.filter((n) => n.enabled).length;
+    nativeSel.disabled = enabledCount <= 1;
+}
+
+function applyLanguageUI() {
+    const lang = currentLanguage();
+    if (!lang) return;
+
+    renderHeader();
+    renderLanguageSelectors();
+
+    $('targetLangLabel').textContent = `${lang.name} · ${lang.native_name}`;
+    $('configSubtitle').textContent = lang.subtitle || `Gere frases reais em ${lang.name.toLowerCase()} para o Anki.`;
+    $('colloquialLabel').textContent = lang.colloquial_label || 'linguagem falada';
+    $('customThemeInput').placeholder = lang.custom_theme_example || 'Ex.: Entrevista de emprego, compras...';
+    $('emptyLangBadge').textContent = `${lang.name} autêntico`;
+
+    // Temas do idioma
+    const themes = lang.themes || [];
+    $('themeSelect').innerHTML = themes.map((t) => `<option value="${escapeHtml(t.key)}">${escapeHtml(t.label)}</option>`).join('');
+
+    // Tempos verbais do idioma
+    const tenses = lang.verb_tenses || [];
+    $('tenseSelect').innerHTML = tenses.map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join('');
+
+    // Foco gramatical do idioma
+    const topics = lang.grammar_topics || [];
+    $('grammarTopicSelect').innerHTML = [
+        '<option value="auto">🎯 Automático (gramática geral do idioma)</option>',
+        ...topics.map((g) => `<option value="${escapeHtml(g.id)}">📌 ${escapeHtml(g.name)}</option>`),
+    ].join('');
+
+    // Restaura opções salvas daquele idioma
+    const saved = storage.get(`langOptions.${lang.code}`, null);
+    if (saved) {
+        if (themes.some((t) => t.key === saved.theme)) $('themeSelect').value = saved.theme;
+        $('customThemeInput').value = saved.custom || '';
+        if (tenses.some((t) => t.id === saved.tense)) $('tenseSelect').value = saved.tense;
+        if (saved.grammarTopic && (saved.grammarTopic === 'auto' || topics.some((g) => g.id === saved.grammarTopic))) {
+            $('grammarTopicSelect').value = saved.grammarTopic;
+        }
+    } else {
+        $('customThemeInput').value = '';
+        $('grammarTopicSelect').value = 'auto';
+    }
+    $('customThemeContainer').classList.toggle('hidden', $('themeSelect').value !== 'custom');
+}
+
+function saveLanguageOptions() {
+    const lang = currentLanguage();
+    if (!lang) return;
+    storage.set(`langOptions.${lang.code}`, {
+        theme: $('themeSelect').value,
+        custom: $('customThemeInput').value,
+        tense: $('tenseSelect').value,
+        grammarTopic: $('grammarTopicSelect').value,
+    });
+}
+
+function selectTargetLanguage(code) {
+    if (!code || code === state.targetLanguage) return;
+    if (!state.languages.some((l) => l.code === code)) return;
+    saveLanguageOptions();
+    state.targetLanguage = code;
+    applyLanguageUI();
+    renderDeck();
+    api('/api/preferences', { method: 'POST', body: { target_language: code } }).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -392,7 +526,7 @@ function renderLocal() {
     const activeId = app.mode === 'local' ? app.local_config?.model_id : null;
     const cards = state.catalog.local_models.map((m) => {
         const inst = installed[m.id];
-        const lowRam = ramGB && ramGB + 0.6 < m.min_ram_gb; // 8 GB costumam aparecer como 7,8
+        const lowRam = ramGB && ramGB + 0.6 < m.min_ram_gb;
         const inUse = activeId === m.id;
         return `
         <div class="bg-slate-900/90 border ${inUse ? 'border-emerald-400' : m.recommended ? 'border-amber-400/50' : 'border-slate-800'} rounded-2xl p-5 flex flex-col gap-3 shadow-xl">
@@ -454,7 +588,6 @@ async function useLocal(modelId) {
         showToast('IA local ativada!');
         goMain();
     } catch {
-        // Ex.: trocou para GPU e o motor dessa versão ainda não foi baixado.
         startInstall(modelId);
     }
 }
@@ -523,9 +656,21 @@ function goMain() {
     renderDeck();
 }
 
+function recentPhrasesForExclusion(langCode, themeTag) {
+    const sameLang = state.deck.filter((c) => cardLanguage(c) === langCode);
+    const sameTheme = sameLang.filter((c) => c.themeTag === themeTag);
+    const others = sameLang.filter((c) => c.themeTag !== themeTag);
+    return [...sameTheme, ...others]
+        .map((c) => cardPhrase(c))
+        .filter(Boolean)
+        .slice(0, 20);
+}
+
 function currentParams() {
+    const lang = currentLanguage();
+    const themes = lang?.themes || [];
     const themeKey = $('themeSelect').value;
-    const theme = THEMES.find((t) => t.key === themeKey) || THEMES[0];
+    const theme = themes.find((t) => t.key === themeKey) || themes[0] || { key: 'custom', prompt: '', tag: 'Personalizado' };
     let prompt = theme.prompt;
     let themeLabel = theme.tag.replace(/_/g, ' ');
     let themeTag = theme.tag;
@@ -534,39 +679,43 @@ function currentParams() {
         themeLabel = prompt;
         themeTag = prompt.slice(0, 40);
     }
+    const grammarVal = $('grammarTopicSelect').value;
+    const grammarTopic = grammarVal && grammarVal !== 'auto'
+        ? (lang?.grammar_topics || []).find((g) => g.id === grammarVal)
+        : null;
+
     return {
         request: {
+            target_language: state.targetLanguage,
+            native_language: state.nativeLanguage,
             theme: prompt,
             tense: $('tenseSelect').value,
+            grammar_topic: grammarTopic ? grammarTopic.id : '',
             level: document.querySelector('input[name="level"]:checked').value,
             count: parseInt($('countRange').value, 10),
             colloquial: $('includeColloquial').checked,
             pronunciation: $('includePronunciation').checked,
+            exclude_phrases: recentPhrasesForExclusion(state.targetLanguage, themeTag),
         },
         themeLabel,
         themeTag,
+        grammarTag: grammarTopic ? grammarTopic.tag : '',
     };
 }
 
-function saveOptions() {
+function saveGlobalOptions() {
     storage.set('options', {
-        theme: $('themeSelect').value,
-        custom: $('customThemeInput').value,
-        tense: $('tenseSelect').value,
         level: document.querySelector('input[name="level"]:checked').value,
         count: $('countRange').value,
         colloquial: $('includeColloquial').checked,
         pronunciation: $('includePronunciation').checked,
     });
+    saveLanguageOptions();
 }
 
-function restoreOptions() {
-    $('themeSelect').innerHTML = THEMES.map((t) => `<option value="${t.key}">${escapeHtml(t.label)}</option>`).join('');
+function restoreGlobalOptions() {
     const o = storage.get('options', null);
     if (o) {
-        if (THEMES.some((t) => t.key === o.theme)) $('themeSelect').value = o.theme;
-        $('customThemeInput').value = o.custom || '';
-        if (o.tense) $('tenseSelect').value = o.tense;
         const lvl = document.querySelector(`input[name="level"][value="${CSS.escape(o.level || 'A1-A2')}"]`);
         if (lvl) lvl.checked = true;
         if (o.count) $('countRange').value = o.count;
@@ -574,7 +723,6 @@ function restoreOptions() {
         $('includePronunciation').checked = o.pronunciation !== false;
     }
     $('countDisplay').textContent = `${$('countRange').value} frases`;
-    $('customThemeContainer').classList.toggle('hidden', $('themeSelect').value !== 'custom');
 }
 
 async function generatePhrases(params = null) {
@@ -591,7 +739,7 @@ async function generatePhrases(params = null) {
         return;
     }
     state.lastParams = p;
-    saveOptions();
+    saveGlobalOptions();
     hideError();
 
     let job;
@@ -625,24 +773,50 @@ async function generatePhrases(params = null) {
         finishJob();
         if (j.status === 'done') {
             const now = Date.now();
-            const newCards = (j.cards || []).map((c, i) => ({
-                id: (crypto.randomUUID ? crypto.randomUUID() : `${now}_${i}`),
-                german: c.german,
-                pt: c.pt,
-                literal: c.literal || '',
-                tense: c.tense || 'Geral',
-                grammar: c.grammar || '',
-                pronunciation: p.request.pronunciation ? (c.pronunciation || '') : '',
-                context: c.context || '',
-                theme: p.themeLabel,
-                themeTag: p.themeTag,
-                level: p.request.level,
-                createdAt: now,
-            }));
-            state.deck = [...newCards, ...state.deck];
-            saveDeck();
+            const targetLang = p.request.target_language || state.targetLanguage;
+            const existingKeys = new Set(
+                state.deck
+                    .filter((c) => cardLanguage(c) === targetLang)
+                    .map((c) => cardPhrase(c).toLowerCase().trim()),
+            );
+            const newCards = [];
+            for (const [i, c] of (j.cards || []).entries()) {
+                const phrase = cardPhrase(c).trim();
+                const translation = cardTranslation(c).trim();
+                if (!phrase || !translation) continue;
+                const key = phrase.toLowerCase();
+                if (existingKeys.has(key)) continue;
+                existingKeys.add(key);
+                newCards.push({
+                    id: (crypto.randomUUID ? crypto.randomUUID() : `${now}_${i}`),
+                    language: c.language || targetLang,
+                    native_language: c.native_language || p.request.native_language || state.nativeLanguage,
+                    phrase,
+                    translation,
+                    literal: c.literal || '',
+                    tense: c.tense || 'Geral',
+                    grammar: c.grammar || '',
+                    grammarTag: p.grammarTag || '',
+                    pronunciation: p.request.pronunciation ? (c.pronunciation || '') : '',
+                    context: c.context || '',
+                    theme: p.themeLabel,
+                    themeTag: p.themeTag,
+                    level: p.request.level,
+                    createdAt: now,
+                });
+            }
+            if (newCards.length > 0) {
+                state.deck = [...newCards, ...state.deck];
+                saveDeckForLanguage(targetLang);
+            }
             renderDeck();
-            showToast(j.notice ? `${newCards.length} frases adicionadas. ${j.notice}` : `${newCards.length} novas frases adicionadas!`);
+            const langName = languageByCode(targetLang)?.name || '';
+            const msg = newCards.length === 0
+                ? 'As frases geradas já estavam no seu baralho. Tente outro tema ou nível.'
+                : j.notice
+                    ? `${newCards.length} frases em ${langName} adicionadas. ${j.notice}`
+                    : `${newCards.length} novas frases em ${langName} adicionadas!`;
+            showToast(msg);
         } else if (j.status === 'cancelled') {
             showToast('Geração cancelada.');
             renderDeck();
@@ -693,46 +867,112 @@ function hideError() {
 // ---------------------------------------------------------------------------
 // Baralho
 
-let saveTimer = null;
-function saveDeck() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(async () => {
+const saveTimers = {};
+function saveDeckForLanguage(langCode) {
+    const lang = langCode || state.targetLanguage;
+    clearTimeout(saveTimers[lang]);
+    saveTimers[lang] = setTimeout(async () => {
+        const subset = state.deck.filter((c) => cardLanguage(c) === lang);
         try {
-            await api('/api/deck', { method: 'PUT', body: JSON.stringify(state.deck) });
+            await api(`/api/deck?lang=${encodeURIComponent(lang)}`, { method: 'PUT', body: JSON.stringify(subset) });
         } catch (e) {
             showToast('Não foi possível salvar o baralho: ' + e.message, true);
         }
-    }, 300);
+    }, 250);
+}
+
+async function saveAllDecksNow() {
+    Object.values(saveTimers).forEach((t) => clearTimeout(t));
+    try {
+        await api('/api/deck', { method: 'PUT', body: JSON.stringify(state.deck) });
+    } catch (e) {
+        showToast('Não foi possível salvar o baralho: ' + e.message, true);
+    }
 }
 
 async function loadDeck() {
     try {
         const deck = await api('/api/deck');
-        state.deck = Array.isArray(deck) ? deck.filter((c) => c && c.german && c.id) : [];
+        state.deck = Array.isArray(deck)
+            ? deck
+                .filter((c) => c && c.id && (c.phrase || c.german))
+                .map(normalizeClientCard)
+                .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+            : [];
     } catch {
         state.deck = [];
     }
 }
 
+function scopedDeck() {
+    if (state.deckScope === 'all') return state.deck;
+    return state.deck.filter((c) => cardLanguage(c) === state.targetLanguage);
+}
+
 function filteredDeck() {
+    const base = scopedDeck();
     const q = $('searchInput').value.toLowerCase().trim();
-    if (!q) return state.deck;
-    return state.deck.filter((c) => [c.german, c.pt, c.grammar, c.tense, c.theme, c.context].some((v) => String(v || '').toLowerCase().includes(q)));
+    if (!q) return base;
+    return base.filter((c) => [
+        cardPhrase(c), cardTranslation(c), c.literal, c.grammar, c.tense, c.theme, c.context,
+        languageByCode(cardLanguage(c))?.name,
+    ].some((v) => String(v || '').toLowerCase().includes(q)));
+}
+
+function formatContextHtml(context) {
+    return escapeHtml(context).replace(/\r?\n/g, '<br>');
 }
 
 function renderDeck() {
-    const total = state.deck.length;
-    $('badgeCount').textContent = total;
-    $('deckStatsText').textContent = `${total} ${total === 1 ? 'frase pronta' : 'frases prontas'} para exportar`;
-    for (const id of ['exportCsvBtn', 'copyAnkiBtn', 'clearBtn']) $(id).disabled = total === 0;
+    const lang = currentLanguage();
+    const langCards = state.deck.filter((c) => cardLanguage(c) === state.targetLanguage);
+    const scopeCards = scopedDeck();
+    const totalAll = state.deck.length;
+    const count = scopeCards.length;
+
+    // Botões de escopo do baralho
+    const isAll = state.deckScope === 'all';
+    $('deckScopeCurrentBtn').textContent = `${lang?.flag || '🌐'} ${lang?.name || 'Idioma'} (${langCards.length})`;
+    $('deckScopeAllBtn').textContent = `🌐 Todos (${totalAll})`;
+    $('deckScopeCurrentBtn').className = `px-2.5 py-1 text-xs font-medium rounded-md transition ${!isAll ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}`;
+    $('deckScopeAllBtn').className = `px-2.5 py-1 text-xs font-medium rounded-md transition ${isAll ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}`;
+
+    // Painel "Seu Baralho"
+    $('deckCardTitle').textContent = isAll ? 'Baralho · Todos os idiomas' : `Baralho · ${lang?.name || 'Idioma'}`;
+    $('badgeCount').textContent = count;
+    $('deckStatsText').textContent = `${count} ${count === 1 ? 'frase pronta' : 'frases prontas'} para exportar`;
+    $('clearBtnText').textContent = isAll ? 'Limpar frases de todos os idiomas' : `Limpar baralho de ${lang?.name || 'este idioma'}`;
+
+    const usedLangs = new Set(state.deck.map((c) => cardLanguage(c))).size;
+    const showTotalHint = !isAll && totalAll > count;
+    $('deckTotalHint').classList.toggle('hidden', !showTotalHint);
+    if (showTotalHint) {
+        $('deckTotalHint').textContent = `${totalAll} frases no total em ${usedLangs} ${usedLangs === 1 ? 'idioma' : 'idiomas'}`;
+    }
+
+    for (const id of ['exportCsvBtn', 'copyAnkiBtn', 'clearBtn']) $(id).disabled = count === 0;
+
+    // Cabeçalho da tabela
+    $('tableFrontHeader').textContent = isAll ? 'Frente (Idioma)' : `Frente (${lang?.name || 'Idioma'})`;
 
     const generating = !!state.jobId;
     const grid = $('gridContainer');
     const table = $('tableContainer');
-    $('emptyState').classList.toggle('hidden', total > 0 || generating);
-    if (total === 0) {
+    const emptyEl = $('emptyState');
+    emptyEl.classList.toggle('hidden', count > 0 || generating);
+
+    if (count === 0) {
         grid.classList.add('hidden');
         table.classList.add('hidden');
+        const otherCount = totalAll - langCards.length;
+        $('emptyTitle').textContent = isAll
+            ? 'Nenhuma frase gerada ainda'
+            : `Nenhuma frase em ${lang?.name || 'neste idioma'} ainda`;
+        const showAllBtn = $('emptyShowAllBtn');
+        showAllBtn.classList.toggle('hidden', isAll || otherCount <= 0);
+        if (!isAll && otherCount > 0) {
+            showAllBtn.textContent = `Ver ${otherCount} ${otherCount === 1 ? 'frase salva' : 'frases salvas'} em outros idiomas`;
+        }
         return;
     }
 
@@ -752,21 +992,26 @@ function renderDeck() {
     if (isGrid) {
         grid.innerHTML = cards.map((c) => {
             const id = escapeHtml(c.id);
+            const cLang = languageByCode(cardLanguage(c));
+            const langChip = isAll && cLang
+                ? `<span class="bg-slate-800 text-slate-200 border border-slate-700 px-1.5 py-0.5 rounded-md font-semibold text-[10px] shrink-0" title="${escapeHtml(cLang.name)}">${escapeHtml(cLang.flag)} ${escapeHtml(cLang.short_code)}</span>`
+                : '';
             return `
-            <div class="card-flip-container h-[310px] w-full cursor-pointer group" data-card="${id}" tabindex="0" role="button" aria-label="Virar cartão">
+            <div class="card-flip-container h-[345px] w-full cursor-pointer group" data-card="${id}" tabindex="0" role="button" aria-label="Virar cartão">
                 <div class="card-flip-inner relative w-full h-full rounded-2xl shadow-lg">
                     <div class="card-front absolute inset-0 bg-slate-900 border border-slate-800 group-hover:border-amber-500/40 rounded-2xl p-5 flex flex-col justify-between">
                         <div class="min-h-0">
                             <div class="flex items-center justify-between mb-3 gap-2">
                                 <div class="flex items-center gap-1.5 min-w-0">
+                                    ${langChip}
                                     <span class="bg-amber-500/10 text-amber-400 border border-amber-400/20 px-2 py-0.5 rounded-md font-semibold text-[10px] uppercase shrink-0">${escapeHtml(c.tense)}</span>
-                                    <span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md font-medium text-[10px] truncate">${escapeHtml(c.theme)}</span>
+                                    <span class="bg-slate-800 text-slate-300 px-2 py-0.5 rounded-md font-medium text-[10px] truncate">${escapeHtml(c.theme || '')}</span>
                                 </div>
-                                <button type="button" data-action="speak" data-id="${id}" title="Ouvir pronúncia" class="h-8 w-8 shrink-0 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center transition border border-slate-700">
+                                <button type="button" data-action="speak" data-id="${id}" title="Ouvir pronúncia (${escapeHtml(cLang?.name || '')})" class="h-8 w-8 shrink-0 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center transition border border-slate-700">
                                     <i class="fa-solid fa-volume-high text-amber-400"></i>
                                 </button>
                             </div>
-                            <h4 class="font-display font-bold text-lg sm:text-xl text-slate-100 leading-snug mt-2 line-clamp-5">${escapeHtml(c.german)}</h4>
+                            <h4 class="font-display font-bold text-lg sm:text-xl text-slate-100 leading-snug mt-2 line-clamp-5">${escapeHtml(cardPhrase(c))}</h4>
                             ${c.pronunciation ? `<p class="text-xs text-slate-400 italic mt-2 flex items-start gap-1.5 line-clamp-3"><i class="fa-solid fa-comment-dots text-slate-500 text-[10px] mt-1"></i><span>${escapeHtml(c.pronunciation)}</span></p>` : ''}
                         </div>
                         <div class="border-t border-slate-800/80 pt-3 flex items-center justify-between text-xs text-slate-500">
@@ -777,16 +1022,16 @@ function renderDeck() {
                             </div>
                         </div>
                     </div>
-                    <div class="card-back absolute inset-0 bg-slate-900 border border-amber-500/30 rounded-2xl p-5 flex flex-col justify-between">
-                        <div class="space-y-3 overflow-y-auto pr-1 min-h-0">
-                            <div class="flex items-center justify-between">
+                    <div class="card-back absolute inset-0 bg-slate-900 border border-amber-500/30 rounded-2xl p-4 sm:p-5 flex flex-col justify-between">
+                        <div class="space-y-2 overflow-y-auto pr-1 min-h-0">
+                            <div class="flex items-center justify-between gap-2">
                                 <span class="bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 px-2 py-0.5 rounded-md font-semibold text-[10px] uppercase">Português (PT-BR)</span>
-                                <span class="text-[10px] text-slate-500">${escapeHtml(c.level)}</span>
+                                <span class="text-[10px] text-slate-500">${isAll && cLang ? `${escapeHtml(cLang.flag)} ${escapeHtml(cLang.name)} · ` : ''}${escapeHtml(c.level || '')}</span>
                             </div>
-                            <p class="font-display font-bold text-base text-emerald-400 leading-snug">${escapeHtml(c.pt)}</p>
-                            ${c.literal ? `<p class="text-[11px] text-slate-500">Literal: <i>${escapeHtml(c.literal)}</i></p>` : ''}
-                            ${c.grammar ? `<div class="bg-slate-950 p-2.5 rounded-xl border border-slate-800 text-xs text-slate-300 space-y-0.5"><span class="text-amber-400 font-semibold text-[10px] uppercase block"><i class="fa-solid fa-lightbulb mr-1"></i>Dica gramatical</span><p class="text-[11px] leading-relaxed text-slate-300">${escapeHtml(c.grammar)}</p></div>` : ''}
-                            ${c.context ? `<div class="text-[11px] text-slate-400 bg-slate-950/60 p-2 rounded-lg border border-slate-800/60 italic"><span class="text-slate-500 font-normal not-italic block text-[10px]">Contexto:</span>${escapeHtml(c.context)}</div>` : ''}
+                            <p class="font-display font-bold text-base text-emerald-400 leading-snug">${escapeHtml(cardTranslation(c))}</p>
+                            ${c.literal ? `<p class="text-[11px] text-slate-500 leading-snug">Literal: <i>${escapeHtml(c.literal)}</i></p>` : ''}
+                            ${c.grammar ? `<div class="bg-slate-950 p-2 rounded-xl border border-slate-800 text-xs text-slate-300 space-y-0.5"><span class="text-amber-400 font-semibold text-[10px] uppercase block"><i class="fa-solid fa-lightbulb mr-1"></i>Dica gramatical</span><p class="text-[11px] leading-relaxed text-slate-300">${escapeHtml(c.grammar)}</p></div>` : ''}
+                            ${c.context ? `<div class="text-[11px] text-slate-400 bg-slate-950/60 p-2 rounded-lg border border-slate-800/60 italic leading-snug"><div class="flex items-center justify-between not-italic mb-0.5"><span class="text-slate-500 font-normal text-[10px]">Contexto:</span><button type="button" data-action="speak-context" data-id="${id}" title="Ouvir diálogo" class="text-slate-500 hover:text-amber-400 text-[11px] px-1"><i class="fa-solid fa-volume-high"></i></button></div><div>${formatContextHtml(c.context)}</div></div>` : ''}
                         </div>
                         <div class="border-t border-slate-800/80 pt-2 flex items-center justify-between text-xs text-slate-500">
                             <span class="text-[11px]"><i class="fa-solid fa-rotate text-amber-400/80 mr-1"></i>Clique para voltar</span>
@@ -799,17 +1044,19 @@ function renderDeck() {
     } else {
         $('tableBody').innerHTML = cards.map((c, idx) => {
             const id = escapeHtml(c.id);
+            const cLang = languageByCode(cardLanguage(c));
             return `
             <tr class="hover:bg-slate-800/40 transition align-top">
                 <td class="p-3 text-center text-slate-500">${idx + 1}</td>
                 <td class="p-3 font-semibold text-slate-100">
                     <div class="flex items-start gap-2">
-                        <span>${escapeHtml(c.german)}</span>
+                        ${isAll && cLang ? `<span class="shrink-0 text-[10px] bg-slate-800 border border-slate-700 px-1.5 py-0.5 rounded text-slate-300">${escapeHtml(cLang.flag)} ${escapeHtml(cLang.short_code)}</span>` : ''}
+                        <span>${escapeHtml(cardPhrase(c))}</span>
                         <button type="button" data-action="speak" data-id="${id}" class="text-slate-500 hover:text-amber-400" title="Ouvir"><i class="fa-solid fa-volume-high"></i></button>
                     </div>
                     ${c.pronunciation ? `<span class="block text-[10px] text-slate-400 italic font-normal mt-1">${escapeHtml(c.pronunciation)}</span>` : ''}
                 </td>
-                <td class="p-3 text-emerald-400 font-medium">${escapeHtml(c.pt)}</td>
+                <td class="p-3 text-emerald-400 font-medium">${escapeHtml(cardTranslation(c))}</td>
                 <td class="p-3">
                     <span class="bg-amber-500/10 text-amber-400 px-2 py-0.5 rounded text-[10px] font-semibold uppercase block w-max mb-1">${escapeHtml(c.tense)}</span>
                     <span class="text-[10px] text-slate-400 block">${escapeHtml(c.grammar || '-')}</span>
@@ -825,13 +1072,20 @@ function renderDeck() {
     }
 }
 
+function extractDialogueForSpeech(context) {
+    const raw = String(context || '').split(/\r?\n\s*Tradu[çc][ãa]o\s*:/i)[0];
+    return raw.replace(/\b[AB]\s*:\s*/g, '').replace(/\s+/g, ' ').trim();
+}
+
 function handleDeckClick(ev) {
     const btn = ev.target.closest('button[data-action]');
     if (btn) {
         ev.stopPropagation();
         const card = state.deck.find((c) => c.id === btn.dataset.id);
         if (!card) return;
-        if (btn.dataset.action === 'speak') speakGerman(card.german, btn);
+        const langCode = cardLanguage(card);
+        if (btn.dataset.action === 'speak') speakText(cardPhrase(card), langCode, btn);
+        if (btn.dataset.action === 'speak-context') speakText(extractDialogueForSpeech(card.context), langCode, btn);
         if (btn.dataset.action === 'edit') openEditCard(card);
         if (btn.dataset.action === 'delete') deleteCard(card.id);
         return;
@@ -841,70 +1095,93 @@ function handleDeckClick(ev) {
 }
 
 function deleteCard(id) {
+    const card = state.deck.find((c) => c.id === id);
+    if (!card) return;
+    const lang = cardLanguage(card);
     state.deck = state.deck.filter((c) => c.id !== id);
-    saveDeck();
+    saveDeckForLanguage(lang);
     renderDeck();
     showToast('Frase removida do baralho.');
 }
 
 function clearDeck() {
-    if (!confirm('Tem certeza de que deseja apagar todas as frases do baralho? Exporte antes se quiser guardar.')) return;
-    state.deck = [];
-    saveDeck();
+    if (state.deckScope === 'all') {
+        if (!confirm('Tem certeza de que deseja apagar TODAS as frases de TODOS os idiomas? Exporte antes se quiser guardar.')) return;
+        state.deck = [];
+        saveAllDecksNow();
+        renderDeck();
+        showToast('Todos os baralhos foram limpos.');
+        return;
+    }
+    const lang = currentLanguage();
+    if (!confirm(`Tem certeza de que deseja apagar todas as frases de ${lang?.name || 'este idioma'}? Os outros idiomas não serão afetados.`)) return;
+    state.deck = state.deck.filter((c) => cardLanguage(c) !== state.targetLanguage);
+    saveDeckForLanguage(state.targetLanguage);
     renderDeck();
-    showToast('Baralho limpo.');
+    showToast(`Baralho de ${lang?.name || 'idioma'} limpo.`);
 }
 
 function openEditCard(card) {
+    const cLang = languageByCode(cardLanguage(card));
     $('editCardId').value = card.id;
-    $('editGerman').value = card.german;
-    $('editPt').value = card.pt;
+    $('editPhraseLabel').textContent = `Frase em ${(cLang?.name || 'idioma').toLowerCase()} (frente):`;
+    $('editPhrase').value = cardPhrase(card);
+    $('editTranslation').value = cardTranslation(card);
+    $('editLiteral').value = card.literal || '';
     $('editPronunciation').value = card.pronunciation || '';
     $('editGrammar').value = card.grammar || '';
     $('editContext').value = card.context || '';
     openModal('editModal');
-    $('editGerman').focus();
+    $('editPhrase').focus();
 }
 
 function saveCardEdit(ev) {
     ev.preventDefault();
     const card = state.deck.find((c) => c.id === $('editCardId').value);
     if (!card) return;
-    const german = $('editGerman').value.trim();
-    const pt = $('editPt').value.trim();
-    if (!german || !pt) {
-        showToast('A frase em alemão e a tradução não podem ficar vazias.', true);
+    const phrase = $('editPhrase').value.trim();
+    const translation = $('editTranslation').value.trim();
+    if (!phrase || !translation) {
+        showToast('A frase e a tradução não podem ficar vazias.', true);
         return;
     }
     Object.assign(card, {
-        german, pt,
+        phrase,
+        translation,
+        literal: $('editLiteral').value.trim(),
         pronunciation: $('editPronunciation').value.trim(),
         grammar: $('editGrammar').value.trim(),
         context: $('editContext').value.trim(),
     });
-    saveDeck();
+    if ('german' in card) card.german = phrase;
+    if ('pt' in card) card.pt = translation;
+    saveDeckForLanguage(cardLanguage(card));
     renderDeck();
     closeModal('editModal');
     showToast('Cartão atualizado!');
 }
 
 function exportCSV() {
-    if (!state.deck.length) return;
-    const blob = new Blob([buildAnkiCsv(state.deck)], { type: 'text/csv;charset=utf-8' });
+    const cards = scopedDeck();
+    if (!cards.length) return;
+    const scopeLang = state.deckScope === 'all' ? '' : state.targetLanguage;
+    const csv = buildAnkiCsv(cards, scopeLang ? { lang: scopeLang } : {});
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `FlashGerman_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = ankiCsvFilename(cards, scopeLang);
     document.body.appendChild(a);
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-    showToast('Arquivo CSV salvo na pasta de Downloads!');
+    showToast(`Arquivo ${a.download} salvo na pasta de Downloads!`);
 }
 
 async function copyTsv() {
-    if (!state.deck.length) return;
-    const text = buildTsv(state.deck);
+    const cards = scopedDeck();
+    if (!cards.length) return;
+    const text = buildTsv(cards);
     try {
         await navigator.clipboard.writeText(text);
     } catch {
@@ -919,37 +1196,54 @@ async function copyTsv() {
 }
 
 // ---------------------------------------------------------------------------
-// Pronúncia (voz do próprio sistema)
+// Pronúncia multilíngue (voz do próprio sistema)
 
-let germanVoice = null;
-let warnedNoVoice = false;
-function pickVoice() {
-    const voices = window.speechSynthesis?.getVoices?.() || [];
-    germanVoice = voices.find((v) => v.lang === 'de-DE' && /natural|online|google/i.test(v.name))
-        || voices.find((v) => v.lang === 'de-DE')
-        || voices.find((v) => v.lang?.toLowerCase().startsWith('de'))
+let cachedVoices = [];
+const warnedNoVoice = new Set();
+
+function refreshVoices() {
+    cachedVoices = window.speechSynthesis?.getVoices?.() || [];
+}
+
+function pickVoiceForLanguage(lang) {
+    if (!cachedVoices.length) refreshVoices();
+    const primary = (lang?.tts_lang || 'de-DE').toLowerCase();
+    const fallbacks = (lang?.tts_fallbacks || []).map((v) => v.toLowerCase());
+    const prefix = (lang?.code || 'de').toLowerCase();
+    const isNatural = (v) => /natural|online|google|neural/i.test(v.name || '');
+
+    return cachedVoices.find((v) => (v.lang || '').toLowerCase() === primary && isNatural(v))
+        || cachedVoices.find((v) => (v.lang || '').toLowerCase() === primary)
+        || cachedVoices.find((v) => fallbacks.includes((v.lang || '').toLowerCase()) && isNatural(v))
+        || cachedVoices.find((v) => fallbacks.includes((v.lang || '').toLowerCase()))
+        || cachedVoices.find((v) => (v.lang || '').toLowerCase().startsWith(prefix + '-') && isNatural(v))
+        || cachedVoices.find((v) => (v.lang || '').toLowerCase().startsWith(prefix))
         || null;
 }
 
-function speakGerman(text, btn) {
+function speakText(text, langCode, btn) {
+    if (!text) return;
     if (!('speechSynthesis' in window)) {
         showToast('Este navegador não tem síntese de voz.', true);
         return;
     }
-    if (!germanVoice) pickVoice();
-    if (!germanVoice && !warnedNoVoice) {
-        warnedNoVoice = true;
-        showToast('Nenhuma voz em alemão instalada no sistema; a pronúncia pode sair errada. Instale o idioma alemão nas configurações de fala do sistema.', true);
+    const lang = languageByCode(langCode) || currentLanguage();
+    const voice = pickVoiceForLanguage(lang);
+    const code = lang?.code || 'de';
+    if (!voice && !warnedNoVoice.has(code)) {
+        warnedNoVoice.add(code);
+        showToast(`Nenhuma voz em ${(lang?.name || 'neste idioma').toLowerCase()} instalada no sistema; a pronúncia pode sair errada. Instale o idioma nas configurações de fala do sistema.`, true);
     }
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = 'de-DE';
-    if (germanVoice) u.voice = germanVoice;
-    u.rate = 0.9;
+    u.lang = voice?.lang || lang?.tts_lang || 'de-DE';
+    if (voice) u.voice = voice;
+    u.rate = 0.92;
     const icon = btn?.querySelector('i');
     if (icon) {
+        const origClass = icon.className;
         icon.className = 'fa-solid fa-spinner animate-spin text-amber-400';
-        const reset = () => { icon.className = 'fa-solid fa-volume-high text-amber-400'; };
+        const reset = () => { icon.className = origClass; };
         u.onend = reset;
         u.onerror = reset;
     }
@@ -964,13 +1258,13 @@ function heartbeat() {
 }
 
 function busy() {
-    return !!state.jobId || !$('installPanel').classList.contains('hidden') && !$('installCancel').classList.contains('hidden');
+    return !!state.jobId || (!$('installPanel').classList.contains('hidden') && !$('installCancel').classList.contains('hidden'));
 }
 
 async function quitApp() {
     const msg = busy()
         ? 'Há um download ou geração em andamento. Fechar mesmo assim? (Downloads continuam de onde pararam na próxima vez.)'
-        : 'Fechar o FlashGerman?';
+        : 'Fechar o FlashLang?';
     if (!confirm(msg)) return;
     try { await api('/api/shutdown', { method: 'POST' }); } catch { /* já fechou */ }
     $('byeOverlay').classList.remove('hidden');
@@ -993,7 +1287,10 @@ function bindEvents() {
     });
     document.addEventListener('keydown', (ev) => {
         if (ev.key === 'Escape') document.querySelectorAll('[data-modal]').forEach((m) => m.classList.add('hidden'));
-        if (ev.key === 'Enter' && ev.target.matches('[data-card]')) ev.target.classList.toggle('flipped');
+        if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches('[data-card]')) {
+            ev.preventDefault();
+            ev.target.classList.toggle('flipped');
+        }
     });
 
     $('settingsBtn').addEventListener('click', () => setupStep('choose'));
@@ -1001,8 +1298,29 @@ function bindEvents() {
     $('backToMainBtn').addEventListener('click', goMain);
     $('quitBtn').addEventListener('click', quitApp);
     $('updateBtn').addEventListener('click', () => openExternal(state.app?.update?.url || `https://github.com/${state.app?.repo}/releases`));
-    $('repoLink').addEventListener('click', () => openExternal(`https://github.com/${state.app?.repo || 'MaloneFreak/FlashGerman'}`));
+    $('repoLink').addEventListener('click', () => openExternal(`https://github.com/${state.app?.repo || 'MaloneFreak/FlashLang'}`));
     $('openDataDir').addEventListener('click', () => api('/api/open-data-dir', { method: 'POST' }).catch((e) => showToast(e.message, true)));
+
+    // Idiomas
+    $('targetLangSelector').addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-lang]');
+        if (btn) selectTargetLanguage(btn.dataset.lang);
+    });
+    $('deckScopeCurrentBtn').addEventListener('click', () => {
+        state.deckScope = 'current';
+        storage.set('deckScope', 'current');
+        renderDeck();
+    });
+    $('deckScopeAllBtn').addEventListener('click', () => {
+        state.deckScope = 'all';
+        storage.set('deckScope', 'all');
+        renderDeck();
+    });
+    $('emptyShowAllBtn').addEventListener('click', () => {
+        state.deckScope = 'all';
+        storage.set('deckScope', 'all');
+        renderDeck();
+    });
 
     // Provedores
     $('providerList').addEventListener('click', (ev) => {
@@ -1045,7 +1363,10 @@ function bindEvents() {
         const custom = $('themeSelect').value === 'custom';
         $('customThemeContainer').classList.toggle('hidden', !custom);
         if (custom) $('customThemeInput').focus();
+        saveLanguageOptions();
     });
+    $('tenseSelect').addEventListener('change', saveLanguageOptions);
+    $('grammarTopicSelect').addEventListener('change', saveLanguageOptions);
     $('countRange').addEventListener('input', () => { $('countDisplay').textContent = `${$('countRange').value} frases`; });
     $('generateBtn').addEventListener('click', () => generatePhrases());
     $('customThemeInput').addEventListener('keydown', (ev) => { if (ev.key === 'Enter') generatePhrases(); });
@@ -1072,8 +1393,8 @@ function bindEvents() {
     });
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') heartbeat(); });
     if (window.speechSynthesis) {
-        pickVoice();
-        window.speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
+        refreshVoices();
+        window.speechSynthesis.addEventListener?.('voiceschanged', refreshVoices);
     }
 }
 
@@ -1083,12 +1404,23 @@ function bindEvents() {
 async function boot() {
     $('appVersion').textContent = VERSION && VERSION !== 'dev' ? VERSION : '';
     bindEvents();
-    restoreOptions();
+    restoreGlobalOptions();
     heartbeat();
     setInterval(heartbeat, 20000);
     try {
-        const [, catalog] = await Promise.all([refreshState(), api('/api/catalog'), loadDeck()]);
+        const [appState, catalog, langData] = await Promise.all([
+            api('/api/state'),
+            api('/api/catalog'),
+            api('/api/languages'),
+            loadDeck(),
+        ]);
+        state.app = appState;
         state.catalog = catalog;
+        state.languages = langData.languages || [];
+        state.nativeLanguages = langData.native_languages || [];
+        state.targetLanguage = appState.target_language || langData.default_target || 'de';
+        state.nativeLanguage = appState.native_language || langData.default_native || 'pt-BR';
+        applyLanguageUI();
     } catch (e) {
         showView('main');
         showError(e.message);
