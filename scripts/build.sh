@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Compila o FlashGerman para Windows, macOS e Linux e empacota em dist/.
-# Uso: ./scripts/build.sh v1.0.0
+# Compila o FlashLang para Windows, macOS e Linux e empacota em dist/.
+# Uso: ./scripts/build.sh v2.0.0
 # (Funciona em Linux e macOS. No macOS, também gera o ícone .icns e assina o .app de forma ad-hoc.)
 set -euo pipefail
 
 VERSION="${1:-dev}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$ROOT/dist"
-NAME="FlashGerman"
+NAME="FlashLang"
 LDFLAGS="-s -w -X main.version=$VERSION"
 
 rm -rf "$DIST"

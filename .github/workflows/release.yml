@@ -60,8 +60,8 @@ jobs:
             --arch amd64,arm64 \
             --icon assets/icon-256.png \
             --manifest gui \
-            --product-name FlashGerman \
-            --file-description "FlashGerman - frases alemãs para o Anki" \
+            --product-name FlashLang \
+            --file-description "FlashLang - flashcards multilíngues para o Anki" \
             --product-version "$V" --file-version "$V"
 
       - name: Compilar e empacotar
@@ -79,13 +79,13 @@ jobs:
 
           | Sistema | Arquivo |
           |---|---|
-          | **Windows** (a maioria dos PCs) | \`FlashGerman-windows-x64.zip\` |
-          | Windows em ARM (Snapdragon) | \`FlashGerman-windows-arm64.zip\` |
-          | **Mac** com chip Apple (M1, M2, M3, M4…) | \`FlashGerman-macos-apple-silicon.zip\` |
-          | Mac com Intel | \`FlashGerman-macos-intel.zip\` |
-          | Linux (x64 / ARM64) | \`FlashGerman-linux-x64.tar.gz\` / \`FlashGerman-linux-arm64.tar.gz\` |
+          | **Windows** (a maioria dos PCs) | \`FlashLang-windows-x64.zip\` |
+          | Windows em ARM (Snapdragon) | \`FlashLang-windows-arm64.zip\` |
+          | **Mac** com chip Apple (M1, M2, M3, M4…) | \`FlashLang-macos-apple-silicon.zip\` |
+          | Mac com Intel | \`FlashLang-macos-intel.zip\` |
+          | Linux (x64 / ARM64) | \`FlashLang-linux-x64.tar.gz\` / \`FlashLang-linux-arm64.tar.gz\` |
 
-          Extraia o arquivo e abra o **FlashGerman**. Não precisa instalar nada.
+          Extraia o arquivo e abra o **FlashLang**. Não precisa instalar nada.
           Veja o [passo a passo no README](https://github.com/${GITHUB_REPOSITORY}#readme), incluindo o que fazer com os avisos do Windows e do macOS.
           NOTES
-          gh release create "$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "FlashGerman $V" --notes-file notes.md
+          gh release create "$V" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "FlashLang $V" --notes-file notes.md
