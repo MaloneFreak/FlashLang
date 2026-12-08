@@ -158,6 +158,16 @@ func (m *JobManager) CancelAll() {
 // provedor aceitar e transforma a resposta em cartões.
 func (app *App) generate(ctx context.Context, j *Job, p GenerateParams) ([]Card, string, error) {
 	cfg := app.config.Get()
+	if p.TargetLanguage == "" {
+		p.TargetLanguage = cfg.TargetLanguage
+	}
+	if p.NativeLanguage == "" {
+		p.NativeLanguage = cfg.NativeLanguage
+	}
+	lang := GetLanguageOrDefault(p.TargetLanguage)
+	native := GetNativeLanguageOrDefault(p.NativeLanguage)
+	p.TargetLanguage = lang.Code
+	p.NativeLanguage = native.Code
 	system, user := buildPrompts(p)
 
 	var (
@@ -230,6 +240,10 @@ func (app *App) generate(ctx context.Context, j *Job, p GenerateParams) ([]Card,
 			if len(cards) > p.Count {
 				cards = cards[:p.Count]
 			}
+			for i := range cards {
+				cards[i].Language = lang.Code
+				cards[i].NativeLanguage = native.Code
+			}
 			return cards, notice, nil
 		}
 		lastErr = perr
@@ -239,6 +253,14 @@ func (app *App) generate(ctx context.Context, j *Job, p GenerateParams) ([]Card,
 		j.set(func(j *Job) { j.Received = 0; j.Found = 0; j.Phase = "waiting" })
 	}
 	return nil, "", lastErr
+}
+
+func countMarkerDelta(s string, prevLen int, marker string) int {
+	from := prevLen - (len(marker) - 1)
+	if from < 0 {
+		from = 0
+	}
+	return strings.Count(s[from:], marker)
 }
 
 // runWithFallback tenta os modos de saída estruturada em ordem; se o provedor recusar
@@ -261,11 +283,7 @@ func (app *App) runWithFallback(ctx context.Context, j *Job, base ChatRequest, m
 				OnText: func(chunk string) {
 					acc.WriteString(chunk)
 					s := acc.String()
-					from := scanFrom - (len(`"german_phrase"`) - 1)
-					if from < 0 {
-						from = 0
-					}
-					found := strings.Count(s[from:], `"german_phrase"`)
+					found := countMarkerDelta(s, scanFrom, `"phrase"`) + countMarkerDelta(s, scanFrom, `"german_phrase"`)
 					scanFrom = len(s)
 					j.set(func(j *Job) {
 						j.Phase = "generating"

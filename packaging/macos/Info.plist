@@ -2,11 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>FlashGerman</string>
-    <key>CFBundleDisplayName</key><string>FlashGerman</string>
-    <key>CFBundleIdentifier</key><string>io.github.malonefreak.flashgerman</string>
-    <key>CFBundleExecutable</key><string>FlashGerman</string>
-    <key>CFBundleIconFile</key><string>FlashGerman</string>
+    <key>CFBundleName</key><string>FlashLang</string>
+    <key>CFBundleDisplayName</key><string>FlashLang</string>
+    <key>CFBundleIdentifier</key><string>io.github.malonefreak.flashlang</string>
+    <key>CFBundleExecutable</key><string>FlashLang</string>
+    <key>CFBundleIconFile</key><string>FlashLang</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>__VERSION__</string>
     <key>CFBundleVersion</key><string>__VERSION__</string>

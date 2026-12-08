@@ -2,6 +2,8 @@
 /data/
 # Builds
 /dist/
+/FlashLang
+/FlashLang.exe
 /FlashGerman
 /FlashGerman.exe
 *.exe

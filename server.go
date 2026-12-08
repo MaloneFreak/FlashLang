@@ -44,6 +44,8 @@ func (app *App) routes() http.Handler {
 		writeJSON(w, map[string]any{"ok": true, "app": appName, "version": version})
 	})
 	mux.HandleFunc("GET /api/state", app.handleState)
+	mux.HandleFunc("GET /api/languages", app.handleLanguages)
+	mux.HandleFunc("POST /api/preferences", app.handleSavePreferences)
 	mux.HandleFunc("GET /api/catalog", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, app.catalog.Get()) })
 	mux.HandleFunc("POST /api/providers/models", app.handleListModels)
 	mux.HandleFunc("POST /api/providers/save", app.handleSaveProvider)
@@ -117,7 +119,10 @@ func (app *App) guard(next http.Handler) http.Handler {
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			token := r.Header.Get("X-FG-Token")
+			token := r.Header.Get("X-FL-Token")
+			if token == "" {
+				token = r.Header.Get("X-FG-Token")
+			}
 			if r.URL.Path == "/api/bye" {
 				token = r.URL.Query().Get("token")
 			}
@@ -141,6 +146,8 @@ func (app *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "index ausente", http.StatusInternalServerError)
 		return
 	}
+	data = bytes.ReplaceAll(data, []byte("__FL_TOKEN__"), []byte(app.token))
+	data = bytes.ReplaceAll(data, []byte("__FL_VERSION__"), []byte(version))
 	data = bytes.ReplaceAll(data, []byte("__FG_TOKEN__"), []byte(app.token))
 	data = bytes.ReplaceAll(data, []byte("__FG_VERSION__"), []byte(version))
 	h := w.Header()
@@ -153,6 +160,54 @@ func (app *App) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // ---------------------------------------------------------------------------
+
+func (app *App) handleLanguages(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, map[string]any{
+		"languages":        AllLanguages(),
+		"native_languages": AllNativeLanguages(),
+		"default_target":   defaultTargetLanguage,
+		"default_native":   defaultNativeLanguage,
+	})
+}
+
+func (app *App) handleSavePreferences(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		TargetLanguage string `json:"target_language"`
+		NativeLanguage string `json:"native_language"`
+	}
+	if err := readJSON(r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.TargetLanguage != "" && !IsValidLanguage(req.TargetLanguage) {
+		writeError(w, http.StatusBadRequest, "idioma alvo não suportado")
+		return
+	}
+	if req.NativeLanguage != "" {
+		if _, ok := GetNativeLanguage(req.NativeLanguage); !ok {
+			writeError(w, http.StatusBadRequest, "idioma nativo não suportado")
+			return
+		}
+	}
+	err := app.config.Update(func(c *Config) {
+		if req.TargetLanguage != "" {
+			c.TargetLanguage = strings.ToLower(strings.TrimSpace(req.TargetLanguage))
+		}
+		if req.NativeLanguage != "" {
+			c.NativeLanguage = strings.TrimSpace(req.NativeLanguage)
+		}
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	cfg := app.config.Get()
+	writeJSON(w, map[string]any{
+		"ok":              true,
+		"target_language": cfg.TargetLanguage,
+		"native_language": cfg.NativeLanguage,
+	})
+}
 
 func (app *App) handleState(w http.ResponseWriter, r *http.Request) {
 	cfg := app.config.Get()
@@ -187,20 +242,23 @@ func (app *App) handleState(w http.ResponseWriter, r *http.Request) {
 	upd := app.update
 	app.updMu.Unlock()
 	writeJSON(w, map[string]any{
-		"version":      version,
-		"repo":         repoSlug,
-		"update":       upd,
-		"os":           runtime.GOOS,
-		"arch":         runtime.GOARCH,
-		"ram_bytes":    totalRAM(),
-		"free_disk":    free,
-		"data_dir":     app.dataDir,
-		"configured":   app.configured(cfg),
-		"mode":         cfg.Mode,
-		"active":       active,
-		"providers":    providers,
-		"local":        app.local.Status(),
-		"local_config": cfg.Local,
+		"app_name":        appName,
+		"version":         version,
+		"repo":            repoSlug,
+		"update":          upd,
+		"os":              runtime.GOOS,
+		"arch":            runtime.GOARCH,
+		"ram_bytes":       totalRAM(),
+		"free_disk":       free,
+		"data_dir":        app.dataDir,
+		"configured":      app.configured(cfg),
+		"mode":            cfg.Mode,
+		"active":          active,
+		"providers":       providers,
+		"local":           app.local.Status(),
+		"local_config":    cfg.Local,
+		"target_language": cfg.TargetLanguage,
+		"native_language": cfg.NativeLanguage,
 	})
 }
 
@@ -351,6 +409,13 @@ func (app *App) handleGenerate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	cfg := app.config.Get()
+	if p.TargetLanguage == "" {
+		p.TargetLanguage = cfg.TargetLanguage
+	}
+	if p.NativeLanguage == "" {
+		p.NativeLanguage = cfg.NativeLanguage
+	}
 	if err := p.Validate(); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -373,7 +438,20 @@ func (app *App) handleJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (app *App) handleGetDeck(w http.ResponseWriter, r *http.Request) {
-	data, err := app.deck.Load()
+	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+	var (
+		data json.RawMessage
+		err  error
+	)
+	if lang == "" || lang == "all" {
+		data, err = app.deck.Load()
+	} else {
+		if !IsValidLanguage(lang) {
+			writeError(w, http.StatusBadRequest, "idioma desconhecido")
+			return
+		}
+		data, err = app.deck.LoadLanguage(lang)
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
@@ -388,7 +466,13 @@ func (app *App) handlePutDeck(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusRequestEntityTooLarge, "baralho grande demais")
 		return
 	}
-	if err := app.deck.Save(body); err != nil {
+	lang := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("lang")))
+	if lang == "" || lang == "all" {
+		err = app.deck.Save(body)
+	} else {
+		err = app.deck.SaveLanguage(lang, body)
+	}
+	if err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}

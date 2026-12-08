@@ -1,22 +1,27 @@
-FlashGerman - frases alemãs do dia a dia para o Anki
-=====================================================
+FlashLang - frases reais do dia a dia para o Anki (multilíngue)
+===============================================================
+Idiomas: Alemão, Inglês, Espanhol, Francês e Italiano -> Português (PT-BR)
+(Antes chamado FlashGerman)
 
 COMO ABRIR
-  Windows: dê dois cliques em FlashGerman.exe.
+  Windows: dê dois cliques em FlashLang.exe.
            Se aparecer "O Windows protegeu o computador", clique em
            "Mais informações" e depois em "Executar assim mesmo"
            (o aviso aparece porque o programa não tem assinatura paga).
-  Linux:   execute ./FlashGerman (precisa do Chrome, Chromium, Edge ou
+  Linux:   execute ./FlashLang (precisa do Chrome, Chromium, Edge ou
            Brave instalado para abrir como janela; senão abre no navegador padrão).
 
 O app abre numa janela própria. Para fechar, feche a janela (ou use o
 botão de desligar no canto superior direito).
 
 PORTÁTIL
-  Tudo (configurações, baralho, IA local) fica na pasta "data", criada
-  ao lado do programa. Para levar para outro computador ou pendrive,
+  Tudo (configurações, baralhos por idioma, IA local) fica na pasta "data",
+  criada ao lado do programa. Para levar para outro computador ou pendrive,
   copie a pasta inteira. Para desinstalar, apague a pasta.
+
+  Se você já usava o FlashGerman, copie sua pasta "data" antiga ao lado do
+  FlashLang: o baralho de alemão é migrado automaticamente sem perder cartões.
 
   A pasta "data" guarda sua chave de API: não compartilhe essa pasta.
 
-Ajuda e novas versões: https://github.com/MaloneFreak/FlashGerman
+Ajuda e novas versões: https://github.com/MaloneFreak/FlashLang

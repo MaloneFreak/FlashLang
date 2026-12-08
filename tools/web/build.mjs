@@ -13,7 +13,7 @@ const nm = join(here, 'node_modules');
 rmSync(vendor, { recursive: true, force: true });
 mkdirSync(join(vendor, 'fonts'), { recursive: true });
 
-// Fontes (latin + latin-ext cobrem português e alemão)
+// Fontes (latin + latin-ext cobrem português, alemão, inglês, espanhol, francês e italiano)
 const fonts = [
     ['@fontsource-variable/outfit', 'outfit', 'Outfit Variable', 'normal'],
     ['@fontsource-variable/plus-jakarta-sans', 'plus-jakarta-sans', 'Plus Jakarta Sans Variable', 'normal'],

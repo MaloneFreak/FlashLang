@@ -78,7 +78,7 @@ func (app *App) openWindow() {
 	}
 	if err := openAppWindow(app.url()); err != nil {
 		log.Printf("não foi possível abrir a janela: %v", err)
-		showFatal("O FlashGerman está rodando, mas não consegui abrir a janela.\nAbra no navegador: " + app.url())
+		showFatal("O " + appName + " está rodando, mas não consegui abrir a janela.\nAbra no navegador: " + app.url())
 	}
 }
 
