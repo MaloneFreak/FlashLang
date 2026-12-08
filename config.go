@@ -33,6 +33,8 @@ type Config struct {
 	ActiveProvider string                       `json:"active_provider,omitempty"`
 	Providers      map[string]*ProviderSettings `json:"providers,omitempty"`
 	Local          LocalSettings                `json:"local"`
+	TargetLanguage string                       `json:"target_language,omitempty"`
+	NativeLanguage string                       `json:"native_language,omitempty"`
 }
 
 type ConfigStore struct {
@@ -54,10 +56,20 @@ func newConfigStore(dataDir string) (*ConfigStore, error) {
 			s.cfg = Config{}
 		}
 	}
+	s.applyDefaultsLocked()
+	return s, nil
+}
+
+func (s *ConfigStore) applyDefaultsLocked() {
 	if s.cfg.Providers == nil {
 		s.cfg.Providers = map[string]*ProviderSettings{}
 	}
-	return s, nil
+	if !IsValidLanguage(s.cfg.TargetLanguage) {
+		s.cfg.TargetLanguage = defaultTargetLanguage
+	}
+	if _, ok := GetNativeLanguage(s.cfg.NativeLanguage); !ok {
+		s.cfg.NativeLanguage = defaultNativeLanguage
+	}
 }
 
 // Get devolve uma cópia profunda da configuração atual.
@@ -78,9 +90,7 @@ func (s *ConfigStore) Update(fn func(c *Config)) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	fn(&s.cfg)
-	if s.cfg.Providers == nil {
-		s.cfg.Providers = map[string]*ProviderSettings{}
-	}
+	s.applyDefaultsLocked()
 	data, err := json.MarshalIndent(s.cfg, "", "  ")
 	if err != nil {
 		return err
@@ -88,41 +98,247 @@ func (s *ConfigStore) Update(fn func(c *Config)) error {
 	return writeFileAtomic(s.path, data, 0o600)
 }
 
-// DeckStore guarda o baralho (lista de cartões) em data/deck.json.
-// O conteúdo é opaco para o backend: quem define o formato de cada cartão é a interface.
+// DeckStore guarda os baralhos por idioma em data/decks/<lang>.json.
+// Na primeira abertura da v2, migra automaticamente o baralho antigo (data/deck.json)
+// para o baralho de alemão (data/decks/de.json), mantendo um backup em data/deck.v1.bak.json.
 type DeckStore struct {
-	mu   sync.Mutex
-	path string
+	mu         sync.Mutex
+	dataDir    string
+	decksDir   string
+	legacyPath string
 }
 
 func newDeckStore(dataDir string) *DeckStore {
-	return &DeckStore{path: filepath.Join(dataDir, "deck.json")}
+	d := &DeckStore{
+		dataDir:    dataDir,
+		decksDir:   filepath.Join(dataDir, "decks"),
+		legacyPath: filepath.Join(dataDir, "deck.json"),
+	}
+	d.migrateLegacyLocked()
+	return d
 }
 
-func (d *DeckStore) Load() (json.RawMessage, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	data, err := os.ReadFile(d.path)
+func (d *DeckStore) langPath(lang string) string {
+	return filepath.Join(d.decksDir, lang+".json")
+}
+
+// normalizeCardMap garante campos multilíngues (phrase, translation, language, native_language)
+// sem perder campos legados nem metadados extras definidos pela interface.
+func normalizeCardMap(card map[string]any, fallbackLang string, markLegacy bool) map[string]any {
+	lang, _ := card["language"].(string)
+	if !IsValidLanguage(lang) {
+		lang = fallbackLang
+		if !IsValidLanguage(lang) {
+			lang = defaultTargetLanguage
+		}
+	}
+	card["language"] = lang
+
+	nativeLang, _ := card["native_language"].(string)
+	if _, ok := GetNativeLanguage(nativeLang); !ok {
+		card["native_language"] = defaultNativeLanguage
+	}
+
+	phrase, _ := card["phrase"].(string)
+	german, _ := card["german"].(string)
+	if phrase == "" && german != "" {
+		card["phrase"] = german
+	}
+
+	translation, _ := card["translation"].(string)
+	pt, _ := card["pt"].(string)
+	if translation == "" && pt != "" {
+		card["translation"] = pt
+	}
+
+	if markLegacy {
+		if _, exists := card["legacyOrigin"]; !exists {
+			card["legacyOrigin"] = "FlashGerman"
+		}
+	}
+	return card
+}
+
+func (d *DeckStore) migrateLegacyLocked() {
+	data, err := os.ReadFile(d.legacyPath)
+	if err != nil {
+		return
+	}
+	// Se já existe baralho de alemão na v2, não sobrescreve.
+	if _, err := os.Stat(d.langPath(defaultTargetLanguage)); err == nil {
+		return
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '[' || !json.Valid(trimmed) {
+		_ = os.Rename(d.legacyPath, d.legacyPath+".corrompido")
+		return
+	}
+	var rawCards []map[string]any
+	if err := json.Unmarshal(trimmed, &rawCards); err != nil {
+		_ = os.Rename(d.legacyPath, d.legacyPath+".corrompido")
+		return
+	}
+	grouped := map[string][]map[string]any{defaultTargetLanguage: {}}
+	for _, card := range rawCards {
+		if card == nil {
+			continue
+		}
+		norm := normalizeCardMap(card, defaultTargetLanguage, true)
+		lang := norm["language"].(string)
+		grouped[lang] = append(grouped[lang], norm)
+	}
+	for lang, cards := range grouped {
+		encoded, err := json.Marshal(cards)
+		if err != nil {
+			return
+		}
+		if err := writeFileAtomic(d.langPath(lang), encoded, 0o644); err != nil {
+			return
+		}
+	}
+	backupPath := filepath.Join(d.dataDir, "deck.v1.bak.json")
+	if _, err := os.Stat(backupPath); errors.Is(err, os.ErrNotExist) {
+		_ = os.Rename(d.legacyPath, backupPath)
+	} else {
+		_ = os.Remove(d.legacyPath)
+	}
+}
+
+func (d *DeckStore) readLanguageLocked(lang string) ([]map[string]any, error) {
+	path := d.langPath(lang)
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return json.RawMessage("[]"), nil
+		return []map[string]any{}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	data = bytes.TrimSpace(data)
 	if len(data) == 0 || data[0] != '[' || !json.Valid(data) {
-		_ = os.Rename(d.path, d.path+".corrompido")
-		return json.RawMessage("[]"), nil
+		_ = os.Rename(path, path+".corrompido")
+		return []map[string]any{}, nil
 	}
-	return json.RawMessage(data), nil
+	var cards []map[string]any
+	if err := json.Unmarshal(data, &cards); err != nil {
+		_ = os.Rename(path, path+".corrompido")
+		return []map[string]any{}, nil
+	}
+	out := make([]map[string]any, 0, len(cards))
+	for _, c := range cards {
+		if c == nil {
+			continue
+		}
+		out = append(out, normalizeCardMap(c, lang, false))
+	}
+	return out, nil
 }
 
-func (d *DeckStore) Save(cards json.RawMessage) error {
-	cards = bytes.TrimSpace(cards)
-	if len(cards) == 0 || cards[0] != '[' || !json.Valid(cards) {
-		return errors.New("o baralho precisa ser uma lista JSON")
+// LoadLanguage carrega o baralho de um idioma específico.
+func (d *DeckStore) LoadLanguage(lang string) (json.RawMessage, error) {
+	if !IsValidLanguage(lang) {
+		return nil, errors.New("idioma desconhecido")
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return writeFileAtomic(d.path, cards, 0o644)
+	cards, err := d.readLanguageLocked(lang)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(cards)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
+}
+
+// SaveLanguage salva o baralho de um idioma específico em data/decks/<lang>.json.
+func (d *DeckStore) SaveLanguage(lang string, raw json.RawMessage) error {
+	if !IsValidLanguage(lang) {
+		return errors.New("idioma desconhecido")
+	}
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' || !json.Valid(raw) {
+		return errors.New("o baralho precisa ser uma lista JSON")
+	}
+	var cards []map[string]any
+	if err := json.Unmarshal(raw, &cards); err != nil {
+		return errors.New("o baralho precisa ser uma lista de cartões JSON")
+	}
+	norm := make([]map[string]any, 0, len(cards))
+	for _, c := range cards {
+		if c == nil {
+			continue
+		}
+		c["language"] = lang
+		norm = append(norm, normalizeCardMap(c, lang, false))
+	}
+	encoded, err := json.Marshal(norm)
+	if err != nil {
+		return err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return writeFileAtomic(d.langPath(lang), encoded, 0o644)
+}
+
+// Load devolve todos os cartões de todos os idiomas combinados.
+func (d *DeckStore) Load() (json.RawMessage, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	all := make([]map[string]any, 0)
+	for _, lang := range supportedLanguages {
+		cards, err := d.readLanguageLocked(lang.Code)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, cards...)
+	}
+	encoded, err := json.Marshal(all)
+	if err != nil {
+		return nil, err
+	}
+	return json.RawMessage(encoded), nil
+}
+
+// Save grava uma lista completa de cartões, separando automaticamente por idioma.
+func (d *DeckStore) Save(raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || raw[0] != '[' || !json.Valid(raw) {
+		return errors.New("o baralho precisa ser uma lista JSON")
+	}
+	var cards []map[string]any
+	if err := json.Unmarshal(raw, &cards); err != nil {
+		return errors.New("o baralho precisa ser uma lista de cartões JSON")
+	}
+	grouped := make(map[string][]map[string]any, len(supportedLanguages))
+	for _, lang := range supportedLanguages {
+		grouped[lang.Code] = []map[string]any{}
+	}
+	for _, c := range cards {
+		if c == nil {
+			continue
+		}
+		norm := normalizeCardMap(c, defaultTargetLanguage, false)
+		lang := norm["language"].(string)
+		grouped[lang] = append(grouped[lang], norm)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, lang := range supportedLanguages {
+		langCards := grouped[lang.Code]
+		// Só escreve arquivo vazio se já existia baralho desse idioma antes.
+		if len(langCards) == 0 {
+			if _, err := os.Stat(d.langPath(lang.Code)); errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+		}
+		encoded, err := json.Marshal(langCards)
+		if err != nil {
+			return err
+		}
+		if err := writeFileAtomic(d.langPath(lang.Code), encoded, 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
 }

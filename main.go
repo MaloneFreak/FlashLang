@@ -1,4 +1,4 @@
-// FlashGerman: gerador de frases em alemão do dia a dia para o Anki,
+// FlashLang: gerador multilíngue de frases do dia a dia para o Anki,
 // com IA via API (grátis ou paga) ou IA local baixada com um clique.
 package main
 
@@ -17,13 +17,14 @@ import (
 	"time"
 )
 
-// version é definida na compilação (-ldflags "-X main.version=v1.0.0").
+// version é definida na compilação (-ldflags "-X main.version=v2.0.0").
 var version = "dev"
 
 const (
-	appName     = "FlashGerman"
-	repoSlug    = "MaloneFreak/FlashGerman"
-	defaultPort = 47321
+	appName       = "FlashLang"
+	legacyAppName = "FlashGerman"
+	repoSlug      = "MaloneFreak/FlashLang"
+	defaultPort   = 47321
 )
 
 type instanceInfo struct {
@@ -132,7 +133,7 @@ func signalInstance(inst *instanceInfo, noWindow bool) bool {
 	client := &http.Client{Timeout: 2 * time.Second}
 	base := "http://127.0.0.1:" + strconv.Itoa(inst.Port)
 	req, _ := http.NewRequest(http.MethodGet, base+"/api/ping", nil)
-	req.Header.Set("X-FG-Token", inst.Token)
+	req.Header.Set("X-FL-Token", inst.Token)
 	resp, err := client.Do(req)
 	if err != nil {
 		return false
@@ -143,7 +144,7 @@ func signalInstance(inst *instanceInfo, noWindow bool) bool {
 	}
 	if !noWindow {
 		req, _ = http.NewRequest(http.MethodPost, base+"/api/window", nil)
-		req.Header.Set("X-FG-Token", inst.Token)
+		req.Header.Set("X-FL-Token", inst.Token)
 		if resp, err := client.Do(req); err == nil {
 			resp.Body.Close()
 		}

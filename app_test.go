@@ -34,6 +34,11 @@ func TestMain(m *testing.M) {
 }
 
 const sampleJSON = `{"frases":[
+ {"phrase":"Ich hätte gern ein Brötchen.","translation":"Eu queria um pãozinho.","literal_translation":"Eu teria com prazer um pãozinho.","tense":"Konjunktiv II","grammar_note":"hätte gern = forma educada de pedir.","pronunciation_tip":"ich RÉ-te guérn","context_dialogue":"A: Was darf's sein? B: Ich hätte gern ein Brötchen."},
+ {"phrase":"Kann ich mit Karte zahlen?","translation":"Posso pagar com cartão?","literal_translation":"","tense":"Präsens","grammar_note":"Verbo modal + infinitivo no fim.","pronunciation_tip":"","context_dialogue":"A: Kann ich mit Karte zahlen? B: Ja, klar."}
+]}`
+
+const sampleLegacyJSON = `{"frases":[
  {"german_phrase":"Ich hätte gern ein Brötchen.","pt_translation":"Eu queria um pãozinho.","literal_translation":"Eu teria com prazer um pãozinho.","tense":"Konjunktiv II","grammar_note":"hätte gern = forma educada de pedir.","pronunciation_tip":"ich RÉ-te guérn","context_dialogue":"A: Was darf's sein? B: Ich hätte gern ein Brötchen."},
  {"german_phrase":"Kann ich mit Karte zahlen?","pt_translation":"Posso pagar com cartão?","literal_translation":"","tense":"Präsens","grammar_note":"Verbo modal + infinitivo no fim.","pronunciation_tip":"","context_dialogue":"A: Kann ich mit Karte zahlen? B: Ja, klar."}
 ]}`
@@ -41,10 +46,11 @@ const sampleJSON = `{"frases":[
 func TestParseCardsVariants(t *testing.T) {
 	cases := map[string]string{
 		"puro":      sampleJSON,
+		"legado":    sampleLegacyJSON,
 		"cercas":    "Claro! Aqui está:\n```json\n" + sampleJSON + "\n```\nBom estudo!",
 		"think":     "<think>vou pensar...</think>" + sampleJSON,
-		"lista":     `[{"german":"Ich hätte gern ein Brötchen.","translation":"Eu queria um pãozinho."},{"german_phrase":"Kann ich mit Karte zahlen?","pt_translation":"Posso pagar com cartão?"}]`,
-		"cortado":   sampleJSON[:strings.LastIndex(sampleJSON, `{"german_phrase":"Kann`)] + `{"german_phrase":"Kann ich`,
+		"lista":     `[{"german":"Ich hätte gern ein Brötchen.","translation":"Eu queria um pãozinho."},{"phrase":"Kann ich mit Karte zahlen?","pt_translation":"Posso pagar com cartão?"}]`,
+		"cortado":   sampleJSON[:strings.LastIndex(sampleJSON, `{"phrase":"Kann`)] + `{"phrase":"Kann ich`,
 		"outra-chv": strings.Replace(sampleJSON, `"frases"`, `"phrases"`, 1),
 	}
 	for name, input := range cases {
@@ -52,7 +58,7 @@ func TestParseCardsVariants(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: erro inesperado: %v", name, err)
 		}
-		if cards[0].German != "Ich hätte gern ein Brötchen." || cards[0].PT == "" {
+		if cards[0].Phrase != "Ich hätte gern ein Brötchen." || cards[0].Translation == "" {
 			t.Fatalf("%s: primeiro cartão errado: %+v", name, cards[0])
 		}
 		want := 2
@@ -615,10 +621,264 @@ func TestDefaultBrowserParsing(t *testing.T) {
 	if got := parseLSHandlers("(\n)"); got != "com.apple.safari" {
 		t.Fatalf("macOS sem registro deveria ser Safari, veio %q", got)
 	}
-	if !isTempDir(filepath.Join(os.TempDir(), "Temp1_FlashGerman.zip", "FlashGerman")) {
+	if !isTempDir(filepath.Join(os.TempDir(), "Temp1_FlashLang.zip", "FlashLang")) {
 		t.Fatal("pasta temporária não detectada")
 	}
-	if home, err := os.UserHomeDir(); err == nil && isTempDir(filepath.Join(home, "Downloads", "FlashGerman")) {
+	if home, err := os.UserHomeDir(); err == nil && isTempDir(filepath.Join(home, "Downloads", "FlashLang")) {
 		t.Fatal("pasta comum detectada como temporária")
+	}
+}
+
+// ---------------------------------------------------------------------------
+// FlashLang v2: testes multilíngues, migração e anti-vazamento de idioma
+
+func TestPromptsMultilingualNoGermanLeakage(t *testing.T) {
+	germanForbidden := []string{
+		"alemão", "alemã", "alemanha", "deutsch", "german",
+		"umgangssprache", "präsens", "perfekt", "präteritum",
+		"futur i", "konjunktiv", "dativ", "akkusativ", "genitiv",
+		"brötchen", "pfand", "anmeldung", "bürgeramt", "ß",
+	}
+
+	langs := AllLanguages()
+	if len(langs) != 5 {
+		t.Fatalf("esperava 5 idiomas suportados, veio %d", len(langs))
+	}
+
+	schemaJSON, err := json.Marshal(buildSchema(4, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToLower(string(schemaJSON)), "german") {
+		t.Fatalf("JSON Schema não deve conter campo fixo 'german': %s", string(schemaJSON))
+	}
+
+	for _, lang := range langs {
+		for _, tense := range lang.VerbTenses {
+			grammarID := ""
+			if len(lang.GrammarTopics) > 0 {
+				grammarID = lang.GrammarTopics[0].ID
+			}
+			theme := lang.Themes[0].Prompt
+			p := GenerateParams{
+				TargetLanguage: lang.Code,
+				NativeLanguage: "pt-BR",
+				Theme:          theme,
+				Tense:          tense.ID,
+				GrammarTopic:   grammarID,
+				Level:          "B1-B2",
+				Count:          4,
+				Colloquial:     true,
+				Pronunciation:  true,
+				ExcludePhrases: []string{"Frase repetida de teste"},
+			}
+			if err := p.Validate(); err != nil {
+				t.Fatalf("%s/%s: Validate falhou: %v", lang.Code, tense.ID, err)
+			}
+			sys, usr := buildPrompts(p)
+			combined := strings.ToLower(sys + "\n" + usr)
+
+			if !strings.Contains(combined, strings.ToLower(lang.Name)) {
+				t.Errorf("%s/%s: prompt não menciona o idioma alvo %q", lang.Code, tense.ID, lang.Name)
+			}
+			if !strings.Contains(combined, "português") {
+				t.Errorf("%s/%s: prompt não menciona o idioma nativo", lang.Code, tense.ID)
+			}
+			if !strings.Contains(usr, "Frase repetida de teste") {
+				t.Errorf("%s/%s: ExcludePhrases não foi incluído no prompt", lang.Code, tense.ID)
+			}
+			if grammarID != "" && !strings.Contains(usr, lang.GrammarTopics[0].Name) {
+				t.Errorf("%s/%s: GrammarTopic não foi incluído no prompt", lang.Code, tense.ID)
+			}
+
+			if lang.Code != "de" {
+				for _, bad := range germanForbidden {
+					if strings.Contains(combined, bad) {
+						t.Errorf("%s/%s: vazamento de texto em alemão (%q) no prompt:\nSYS=%s\nUSR=%s",
+							lang.Code, tense.ID, bad, sys, usr)
+					}
+				}
+			}
+		}
+	}
+
+	// Idioma vazio usa padrão (alemão + PT-BR) sem quebrar compatibilidade.
+	defP := GenerateParams{Theme: "Supermercado", Count: 3}
+	if err := defP.Validate(); err != nil {
+		t.Fatalf("validação com idioma padrão falhou: %v", err)
+	}
+	if defP.TargetLanguage != "de" || defP.NativeLanguage != "pt-BR" {
+		t.Fatalf("padrões inesperados: target=%q native=%q", defP.TargetLanguage, defP.NativeLanguage)
+	}
+
+	// Idioma inválido é rejeitado.
+	badP := GenerateParams{TargetLanguage: "xx", Theme: "Teste", Count: 3}
+	if err := badP.Validate(); err == nil {
+		t.Fatal("idioma alvo inválido deveria falhar na validação")
+	}
+}
+
+func TestDeckMigrationFromLegacyV1(t *testing.T) {
+	dir := t.TempDir()
+	legacyDeck := `[
+		{"id":"old-1","german":"Ich hätte gern ein Brötchen.","pt":"Eu queria um pãozinho.","tense":"Konjunktiv II","theme":"Supermercado","themeTag":"Supermercado","level":"A1-A2"},
+		{"id":"old-2","german":"Kann ich mit Karte zahlen?","pt":"Posso pagar com cartão?","tense":"Präsens","theme":"Supermercado","themeTag":"Supermercado","level":"A1-A2"}
+	]`
+	if err := os.WriteFile(filepath.Join(dir, "deck.json"), []byte(legacyDeck), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store := newDeckStore(dir)
+
+	// Arquivo antigo deve ter virado backup e não existir mais como deck.json.
+	if _, err := os.Stat(filepath.Join(dir, "deck.json")); !os.IsNotExist(err) {
+		t.Fatal("deck.json antigo deveria ter sido renomeado para backup após migração")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "deck.v1.bak.json")); err != nil {
+		t.Fatalf("backup deck.v1.bak.json não foi criado: %v", err)
+	}
+
+	// Baralho migrado deve estar em data/decks/de.json.
+	deRaw, err := store.LoadLanguage("de")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var deCards []map[string]any
+	if err := json.Unmarshal(deRaw, &deCards); err != nil {
+		t.Fatal(err)
+	}
+	if len(deCards) != 2 {
+		t.Fatalf("esperava 2 cartões migrados, veio %d", len(deCards))
+	}
+	if deCards[0]["language"] != "de" || deCards[0]["phrase"] != "Ich hätte gern ein Brötchen." || deCards[0]["translation"] != "Eu queria um pãozinho." {
+		t.Fatalf("cartão migrado inválido: %+v", deCards[0])
+	}
+	if deCards[0]["legacyOrigin"] != "FlashGerman" {
+		t.Fatalf("cartão migrado deveria registrar legacyOrigin=FlashGerman: %+v", deCards[0])
+	}
+
+	// Salvar cartões em inglês não afeta o baralho de alemão.
+	enPayload := `[{"id":"en-1","phrase":"Could I get the check, please?","translation":"Poderia trazer a conta, por favor?","language":"en"}]`
+	if err := store.SaveLanguage("en", json.RawMessage(enPayload)); err != nil {
+		t.Fatal(err)
+	}
+	allRaw, err := store.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allCards []map[string]any
+	if err := json.Unmarshal(allRaw, &allCards); err != nil {
+		t.Fatal(err)
+	}
+	if len(allCards) != 3 {
+		t.Fatalf("esperava 3 cartões combinados (2 de + 1 en), veio %d", len(allCards))
+	}
+}
+
+func TestLegacyDataDirMigration(t *testing.T) {
+	base := t.TempDir()
+	oldDir := filepath.Join(base, "FlashGerman")
+	newDir := filepath.Join(base, "FlashLang")
+	if err := os.MkdirAll(oldDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(newDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(oldDir, "config.json"), []byte(`{"mode":"api","active_provider":"gemini","providers":{"gemini":{"api_key":"k123","model":"gemini-flash"}}}`), 0o600)
+	_ = os.WriteFile(filepath.Join(oldDir, "deck.json"), []byte(`[{"id":"1","german":"Guten Tag!","pt":"Bom dia!"}]`), 0o644)
+
+	migrateLegacyDataDir(oldDir, newDir)
+
+	app, err := newApp(newDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+
+	cfg := app.config.Get()
+	if cfg.ActiveProvider != "gemini" || cfg.TargetLanguage != "de" || cfg.NativeLanguage != "pt-BR" {
+		t.Fatalf("config migrada inesperada: %+v", cfg)
+	}
+	deRaw, err := app.deck.LoadLanguage("de")
+	if err != nil || !strings.Contains(string(deRaw), "Guten Tag!") {
+		t.Fatalf("baralho migrado da pasta antiga não encontrado: err=%v body=%s", err, string(deRaw))
+	}
+}
+
+func TestHTTPMultilingualFlow(t *testing.T) {
+	srv := fakeOpenAI(t, false, nil)
+	defer srv.Close()
+	app := newTestApp(t)
+	app.port = 4243
+	h := app.routes()
+
+	call := func(method, path, body string) (int, []byte) {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:4243"
+		req.Header.Set("X-FL-Token", app.token)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.Bytes()
+	}
+
+	// Lista de idiomas.
+	code, raw := call("GET", "/api/languages", "")
+	if code != 200 {
+		t.Fatalf("GET /api/languages: %d %s", code, raw)
+	}
+	var langResp struct {
+		Languages []Language `json:"languages"`
+	}
+	if err := json.Unmarshal(raw, &langResp); err != nil || len(langResp.Languages) != 5 {
+		t.Fatalf("idiomas inesperados: err=%v count=%d", err, len(langResp.Languages))
+	}
+
+	// Trocar preferência de idioma para inglês.
+	code, raw = call("POST", "/api/preferences", `{"target_language":"en"}`)
+	if code != 200 || !strings.Contains(string(raw), `"target_language":"en"`) {
+		t.Fatalf("POST /api/preferences: %d %s", code, raw)
+	}
+	code, _ = call("POST", "/api/preferences", `{"target_language":"xx"}`)
+	if code != 400 {
+		t.Fatalf("idioma inválido deveria retornar 400, deu %d", code)
+	}
+
+	// Baralhos separados por idioma via HTTP.
+	code, _ = call("PUT", "/api/deck?lang=en", `[{"id":"en1","phrase":"How's it going?","translation":"Tudo bem?"}]`)
+	if code != 200 {
+		t.Fatalf("PUT /api/deck?lang=en: %d", code)
+	}
+	code, _ = call("PUT", "/api/deck?lang=fr", `[{"id":"fr1","phrase":"Ça marche !","translation":"Combinado!"}]`)
+	if code != 200 {
+		t.Fatalf("PUT /api/deck?lang=fr: %d", code)
+	}
+	code, enBody := call("GET", "/api/deck?lang=en", "")
+	if code != 200 || !strings.Contains(string(enBody), "How's it going?") || strings.Contains(string(enBody), "Ça marche") {
+		t.Fatalf("GET /api/deck?lang=en vazou outro idioma: %s", enBody)
+	}
+	code, allBody := call("GET", "/api/deck", "")
+	if code != 200 || !strings.Contains(string(allBody), "How's it going?") || !strings.Contains(string(allBody), "Ça marche") {
+		t.Fatalf("GET /api/deck não trouxe todos os idiomas: %s", allBody)
+	}
+
+	// Geração com idioma configurado (en) carimba language="en" nos cartões.
+	_ = app.config.Update(func(c *Config) {
+		c.Mode = "api"
+		c.ActiveProvider = "custom"
+		c.Providers["custom"] = &ProviderSettings{BaseURL: srv.URL + "/v1", APIKey: "chave-teste", Model: "modelo-bom"}
+	})
+	code, genRaw := call("POST", "/api/generate", `{"theme":"Supermarket","tense":"present_perfect","level":"A1-A2","count":2}`)
+	if code != 200 {
+		t.Fatalf("POST /api/generate: %d %s", code, genRaw)
+	}
+	var jv JobView
+	_ = json.Unmarshal(genRaw, &jv)
+	final := waitJob(t, app.jobs.Get(jv.ID))
+	if final.Status != "done" || len(final.Cards) != 2 {
+		t.Fatalf("geração em inglês falhou: %+v", final)
+	}
+	if final.Cards[0].Language != "en" || final.Cards[0].NativeLanguage != "pt-BR" {
+		t.Fatalf("cartão gerado não recebeu language=en: %+v", final.Cards[0])
 	}
 }

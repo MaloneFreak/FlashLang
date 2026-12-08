@@ -14,12 +14,15 @@ import (
 // resolveDataDir decide onde ficam configurações, baralho, motor e modelos.
 //
 // Ordem de preferência:
-//  1. --data-dir (ou variável FLASHGERMAN_DATA)
+//  1. --data-dir (ou variável FLASHLANG_DATA / FLASHGERMAN_DATA)
 //  2. pasta "data" ao lado do executável (modo portátil: dá para levar num pendrive)
-//  3. pasta de configuração do usuário (%APPDATA%\FlashGerman, ~/Library/Application Support/FlashGerman, ~/.config/FlashGerman)
+//  3. pasta de configuração do usuário (%APPDATA%\FlashLang, ~/Library/Application Support/FlashLang, ~/.config/FlashLang)
 //
 // No macOS, um .app não deve escrever dentro do próprio pacote, então vamos direto para a opção 3.
 func resolveDataDir(override string) (string, error) {
+	if override == "" {
+		override = os.Getenv("FLASHLANG_DATA")
+	}
 	if override == "" {
 		override = os.Getenv("FLASHGERMAN_DATA")
 	}
@@ -71,7 +74,36 @@ func resolveDataDir(override string) (string, error) {
 	if err := ensureWritable(candidate); err != nil {
 		return "", fmt.Errorf("não foi possível criar a pasta de dados %q: %w", candidate, err)
 	}
+	migrateLegacyDataDir(filepath.Join(base, legacyAppName), candidate)
 	return candidate, nil
+}
+
+// migrateLegacyDataDir copia de forma não destrutiva config.json e deck.json
+// da pasta antiga FlashGerman para a nova pasta FlashLang na primeira execução.
+func migrateLegacyDataDir(oldDir, newDir string) {
+	if oldDir == newDir {
+		return
+	}
+	if _, err := os.Stat(oldDir); err != nil {
+		return
+	}
+	// Copia config.json apenas se ainda não existir em FlashLang.
+	copyIfMissing(filepath.Join(oldDir, "config.json"), filepath.Join(newDir, "config.json"), 0o600)
+	// Copia deck.json apenas se ainda não houver baralho migrado em FlashLang.
+	if _, err := os.Stat(filepath.Join(newDir, "decks", defaultTargetLanguage+".json")); errors.Is(err, os.ErrNotExist) {
+		copyIfMissing(filepath.Join(oldDir, "deck.json"), filepath.Join(newDir, "deck.json"), 0o644)
+	}
+}
+
+func copyIfMissing(src, dst string, perm os.FileMode) {
+	if _, err := os.Stat(dst); err == nil {
+		return
+	}
+	data, err := os.ReadFile(src)
+	if err != nil || len(data) == 0 {
+		return
+	}
+	_ = writeFileAtomic(dst, data, perm)
 }
 
 func ensureWritable(dir string) error {

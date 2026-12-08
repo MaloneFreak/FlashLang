@@ -12,28 +12,52 @@ import (
 
 // GenerateParams são as opções escolhidas na tela do gerador.
 type GenerateParams struct {
-	Theme         string `json:"theme"`
-	Tense         string `json:"tense"`
-	Level         string `json:"level"`
-	Count         int    `json:"count"`
-	Colloquial    bool   `json:"colloquial"`
-	Pronunciation bool   `json:"pronunciation"`
+	TargetLanguage string   `json:"target_language"`
+	NativeLanguage string   `json:"native_language"`
+	Theme          string   `json:"theme"`
+	Tense          string   `json:"tense"`
+	GrammarTopic   string   `json:"grammar_topic,omitempty"`
+	Level          string   `json:"level"`
+	Count          int      `json:"count"`
+	Colloquial     bool     `json:"colloquial"`
+	Pronunciation  bool     `json:"pronunciation"`
+	ExcludePhrases []string `json:"exclude_phrases,omitempty"`
 }
 
 // Card é um cartão já normalizado, pronto para a interface.
 type Card struct {
-	German        string `json:"german"`
-	PT            string `json:"pt"`
-	Literal       string `json:"literal"`
-	Tense         string `json:"tense"`
-	Grammar       string `json:"grammar"`
-	Pronunciation string `json:"pronunciation"`
-	Context       string `json:"context"`
+	Phrase         string `json:"phrase"`
+	Translation    string `json:"translation"`
+	Literal        string `json:"literal"`
+	Tense          string `json:"tense"`
+	Grammar        string `json:"grammar"`
+	Pronunciation  string `json:"pronunciation"`
+	Context        string `json:"context"`
+	Language       string `json:"language,omitempty"`
+	NativeLanguage string `json:"native_language,omitempty"`
 }
 
-var validLevels = map[string]bool{"A1-A2": true, "B1-B2": true, "C1": true}
-
 func (p *GenerateParams) Validate() error {
+	p.TargetLanguage = strings.ToLower(strings.TrimSpace(p.TargetLanguage))
+	if p.TargetLanguage == "" {
+		p.TargetLanguage = defaultTargetLanguage
+	}
+	lang, ok := GetLanguage(p.TargetLanguage)
+	if !ok {
+		return fmt.Errorf("idioma alvo não suportado: %q", p.TargetLanguage)
+	}
+	p.TargetLanguage = lang.Code
+
+	p.NativeLanguage = strings.TrimSpace(p.NativeLanguage)
+	if p.NativeLanguage == "" {
+		p.NativeLanguage = defaultNativeLanguage
+	}
+	native, ok := GetNativeLanguage(p.NativeLanguage)
+	if !ok {
+		return fmt.Errorf("idioma nativo não suportado: %q", p.NativeLanguage)
+	}
+	p.NativeLanguage = native.Code
+
 	p.Theme = strings.TrimSpace(p.Theme)
 	if p.Theme == "" {
 		return errors.New("escolha ou digite um tema")
@@ -41,11 +65,20 @@ func (p *GenerateParams) Validate() error {
 	if utf8.RuneCountInString(p.Theme) > 200 {
 		return errors.New("o tema pode ter no máximo 200 caracteres")
 	}
-	if !validLevels[p.Level] {
+	if _, ok := lang.FindLevel(p.Level); !ok {
 		p.Level = "A1-A2"
 	}
-	if _, ok := tenseInstructions[p.Tense]; !ok {
+	if _, ok := lang.FindTense(p.Tense); !ok {
 		p.Tense = "mixed"
+	}
+	p.GrammarTopic = strings.ToLower(strings.TrimSpace(p.GrammarTopic))
+	if p.GrammarTopic == "auto" {
+		p.GrammarTopic = ""
+	}
+	if p.GrammarTopic != "" {
+		if _, ok := lang.FindGrammarTopic(p.GrammarTopic); !ok {
+			p.GrammarTopic = ""
+		}
 	}
 	if p.Count < 1 {
 		p.Count = 1
@@ -53,69 +86,134 @@ func (p *GenerateParams) Validate() error {
 	if p.Count > 30 {
 		p.Count = 30
 	}
+
+	if len(p.ExcludePhrases) > 0 {
+		clean := make([]string, 0, min(len(p.ExcludePhrases), 20))
+		seen := map[string]bool{}
+		totalChars := 0
+		for _, s := range p.ExcludePhrases {
+			s = strings.TrimSpace(s)
+			if s == "" || utf8.RuneCountInString(s) > 160 {
+				continue
+			}
+			k := strings.ToLower(s)
+			if seen[k] {
+				continue
+			}
+			if totalChars+len(s) > 1500 || len(clean) >= 20 {
+				break
+			}
+			seen[k] = true
+			totalChars += len(s)
+			clean = append(clean, s)
+		}
+		p.ExcludePhrases = clean
+	}
 	return nil
 }
 
-var tenseInstructions = map[string]string{
-	"praesens":    "Apenas no tempo PRÄSENS (presente).",
-	"perfekt":     "Apenas no tempo PERFEKT (passado falado comum).",
-	"praeteritum": "Apenas no tempo PRÄTERITUM (passado escrito/narrativo; no dia a dia, principalmente com sein, haben e verbos modais).",
-	"futur":       "Apenas no tempo FUTUR I (futuro).",
-	"konjunktiv2": "Apenas no modo KONJUNKTIV II (cortesia, desejos, hipóteses).",
-	"mixed":       "Misture tempos verbais do dia a dia (Präsens, Perfekt e Konjunktiv II).",
-}
+func buildPrompts(p GenerateParams) (system, user string) {
+	lang := GetLanguageOrDefault(p.TargetLanguage)
+	native := GetNativeLanguageOrDefault(p.NativeLanguage)
+	langLower := strings.ToLower(lang.Name)
+	nativeLower := strings.ToLower(native.Name)
+	tenseNames := lang.SpecificTenseNames()
 
-const systemPrompt = `Você é um linguista nativo em alemão e professor especializado em ensinar alemão prático e real do dia a dia para brasileiros que moram na Alemanha.
-Seu objetivo é gerar frases em alemão de uso diário autêntico, com tradução natural para o português do Brasil (PT-BR).
+	var rules strings.Builder
+	ruleNum := 1
+	addRule := func(text string) {
+		fmt.Fprintf(&rules, "%d. %s\n", ruleNum, text)
+		ruleNum++
+	}
+	addRule(fmt.Sprintf("As frases DEVEM ser expressões reais, faladas no cotidiano em %s (evite traduções ao pé da letra e frases engessadas de livro antigo).", langLower))
+	addRule(fmt.Sprintf("Se um tempo verbal específico for pedido (%s), TODAS as frases devem usar esse tempo verbal.", tenseNames))
+	for _, r := range lang.QualityRules {
+		addRule(r)
+	}
+	addRule(fmt.Sprintf("As explicações gramaticais devem focar nas dificuldades de %s ao aprender %s (%s).", native.SpeakerDemonym, langLower, lang.GrammarFocusSummary))
+	addRule(fmt.Sprintf("Quando a dica de pronúncia for pedida, destaque %s, de forma intuitiva para %s.", lang.PronunciationFocus, native.SpeakerDemonym))
+	addRule(fmt.Sprintf("Não repita frases. Tradução, explicação gramatical e dica de pronúncia são escritas em %s (%s). O mini diálogo de contexto deve ser em %s, com tradução curta em %s.", nativeLower, native.ShortName, langLower, native.ShortName))
+
+	system = fmt.Sprintf(`Você é um linguista nativo em %s (%s) e professor especializado em ensinar %s prático e real do dia a dia para %s.
+Seu objetivo é gerar frases em %s de uso diário autêntico (%s), com tradução natural para %s (%s).
 
 REGRAS DE QUALIDADE:
-1. As frases DEVEM ser expressões reais, faladas no cotidiano (evite traduções ao pé da letra e frases engessadas de livro antigo).
-2. Se um tempo verbal específico for pedido (Präsens, Perfekt, Präteritum, Futur I ou Konjunktiv II), TODAS as frases devem usar esse tempo verbal.
-3. Perfekt: use o passado falado natural (ex.: "Ich hab' das schon gemacht", "Bist du gut angekommen?").
-4. Konjunktiv II: use a linguagem educada de pedidos e hipóteses (ex.: "Ich hätte gerne einen Kaffee", "Könntest du mir kurz helfen?").
-5. As explicações gramaticais devem focar nas dificuldades de quem fala português (verbos separáveis, Dativ/Akkusativ, posição do verbo, gênero dos substantivos, preposições).
-6. O alemão precisa estar 100% correto (ortografia, declinação, uso de ß, ä, ö, ü). Não repita frases.
-7. Tradução, explicação gramatical e dica de pronúncia são escritas em português do Brasil. O mini diálogo de contexto é em alemão.
-
+%s
 FORMATO DA RESPOSTA:
 Responda SOMENTE com um objeto JSON válido, sem nenhum texto antes ou depois e sem blocos de código, exatamente neste formato:
-{"frases":[{"german_phrase":"...","pt_translation":"...","literal_translation":"...","tense":"...","grammar_note":"...","pronunciation_tip":"...","context_dialogue":"..."}]}
+{"frases":[{"phrase":"...","translation":"...","literal_translation":"...","tense":"...","grammar_note":"...","pronunciation_tip":"...","context_dialogue":"..."}]}
 
 Significado de cada campo:
-- german_phrase: a frase natural em alemão
-- pt_translation: tradução idiomática em PT-BR
-- literal_translation: tradução literal palavra por palavra em PT-BR (ou "" se não ajudar)
-- tense: tempo verbal principal (Präsens, Perfekt, Präteritum, Futur I ou Konjunktiv II)
-- grammar_note: explicação curta (1 ou 2 frases) sobre a estrutura, pensada para brasileiros
-- pronunciation_tip: dica de pronúncia para brasileiros (ou "" se não foi pedida)
-- context_dialogue: mini diálogo de 2 falas em alemão usando a frase, no formato "A: ... B: ..."`
+- phrase: a frase natural em %s
+- translation: tradução idiomática em %s (%s)
+- literal_translation: tradução literal palavra por palavra em %s (ou "" se não ajudar)
+- tense: tempo verbal principal (%s)
+- grammar_note: explicação curta (1 ou 2 frases) sobre a estrutura em %s, pensada para %s
+- pronunciation_tip: dica de pronúncia prática para %s (ou "" se não foi pedida)
+- context_dialogue: mini diálogo de 2 falas em %s usando a frase, no formato "A: ... B: ...", seguido na linha seguinte por "Tradução: A: ... B: ..." em %s`,
+		langLower, lang.NativeName, langLower, native.SpeakerDemonym,
+		langLower, lang.CountryContext, nativeLower, native.ShortName,
+		rules.String(),
+		langLower,
+		nativeLower, native.ShortName,
+		native.ShortName,
+		tenseNames,
+		langLower, native.SpeakerDemonym,
+		native.SpeakerDemonym,
+		langLower, native.ShortName,
+	)
 
-func buildPrompts(p GenerateParams) (system, user string) {
-	colloquial := "NÃO (use o alemão padrão, sem reduções)"
+	colloquial := lang.ColloquialPromptOff
 	if p.Colloquial {
-		colloquial = "SIM (use reduções e expressões faladas reais, como hab', 's, mal, halt, eben)"
+		colloquial = lang.ColloquialPromptOn
 	}
 	pron := "NÃO (deixe pronunciation_tip vazio)"
 	if p.Pronunciation {
 		pron = "SIM"
 	}
-	levelHint := map[string]string{
-		"A1-A2": "frases curtas e vocabulário básico",
-		"B1-B2": "frases de tamanho médio, conectivos e vocabulário do cotidiano",
-		"C1":    "estruturas complexas, expressões idiomáticas e vocabulário rico",
-	}[p.Level]
 
-	user = fmt.Sprintf(`Gere exatamente %d frases em alemão para o tema: "%s".
+	levelOpt, ok := lang.FindLevel(p.Level)
+	if !ok {
+		levelOpt = defaultLevels[0]
+	}
+	tenseOpt, ok := lang.FindTense(p.Tense)
+	if !ok {
+		tenseOpt = lang.VerbTenses[0]
+	}
+
+	var extra strings.Builder
+	if p.GrammarTopic != "" {
+		if gt, ok := lang.FindGrammarTopic(p.GrammarTopic); ok {
+			fmt.Fprintf(&extra, "\nFoco gramatical solicitado: %s — %s", gt.Name, gt.PromptHint)
+		}
+	}
+	if len(p.ExcludePhrases) > 0 {
+		quoted := make([]string, len(p.ExcludePhrases))
+		for i, s := range p.ExcludePhrases {
+			quoted[i] = fmt.Sprintf("%q", s)
+		}
+		fmt.Fprintf(&extra, "\nEvite repetir estas frases já presentes no baralho: %s.", strings.Join(quoted, ", "))
+	}
+
+	user = fmt.Sprintf(`Gere exatamente %d frases em %s (%s) para o tema: "%s".
+Idioma da tradução e explicações: %s (%s).
 Nível CEFR: %s (%s).
-Tempo verbal solicitado: %s
+Tempo verbal solicitado: %s%s
 Linguagem coloquial/falada do dia a dia: %s.
-Incluir dica de pronúncia adaptada para brasileiros: %s.
+Incluir dica de pronúncia adaptada para %s: %s.
 Responda apenas com o JSON no formato pedido, com exatamente %d itens em "frases".`,
-		p.Count, p.Theme, p.Level, levelHint, tenseInstructions[p.Tense], colloquial, pron, p.Count)
-	return systemPrompt, user
+		p.Count, langLower, lang.NativeName, p.Theme,
+		native.Name, native.ShortName,
+		levelOpt.ID, levelOpt.Hint,
+		tenseOpt.Instruction, extra.String(),
+		colloquial,
+		native.SpeakerDemonym, pron,
+		p.Count,
+	)
+	return system, user
 }
 
-var cardFields = []string{"german_phrase", "pt_translation", "literal_translation", "tense", "grammar_note", "pronunciation_tip", "context_dialogue"}
+var cardFields = []string{"phrase", "translation", "literal_translation", "tense", "grammar_note", "pronunciation_tip", "context_dialogue"}
 
 // buildSchema devolve o JSON Schema da resposta. Para o llama.cpp local, fixamos também
 // a quantidade de itens: a gramática obriga o modelo a gerar exatamente "count" frases.
@@ -209,18 +307,18 @@ func parseCards(text string) ([]Card, error) {
 	seen := map[string]bool{}
 	for _, it := range items {
 		c := Card{
-			German:        pickString(it, "german_phrase", "german", "frase", "de", "phrase", "deutsch"),
-			PT:            pickString(it, "pt_translation", "translation", "traducao", "tradução", "pt", "portuguese"),
+			Phrase:        pickString(it, "phrase", "target_phrase", "german_phrase", "english_phrase", "spanish_phrase", "french_phrase", "italian_phrase", "german", "frase", "de", "en", "es", "fr", "it", "deutsch", "english", "spanish", "french", "italian", "sentence"),
+			Translation:   pickString(it, "translation", "pt_translation", "native_translation", "traducao", "tradução", "pt", "portuguese"),
 			Literal:       pickString(it, "literal_translation", "literal"),
-			Tense:         pickString(it, "tense", "tempo", "zeitform"),
+			Tense:         pickString(it, "tense", "tempo", "verb_tense", "zeitform"),
 			Grammar:       pickString(it, "grammar_note", "grammar", "gramatica", "gramática", "explanation"),
 			Pronunciation: pickString(it, "pronunciation_tip", "pronunciation", "pronuncia", "pronúncia"),
 			Context:       pickString(it, "context_dialogue", "context", "dialogue", "dialogo", "diálogo"),
 		}
-		if c.German == "" || c.PT == "" {
+		if c.Phrase == "" || c.Translation == "" {
 			continue
 		}
-		key := strings.ToLower(c.German)
+		key := strings.ToLower(c.Phrase)
 		if seen[key] {
 			continue
 		}

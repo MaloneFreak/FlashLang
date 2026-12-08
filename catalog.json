@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated": "2026-10-10",
+  "updated": "2026-12-08",
   "providers": [
     {
       "id": "gemini",
@@ -9,7 +9,7 @@
       "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
       "pricing": "free",
       "badge": "Grátis com limites",
-      "description": "Plano gratuito do Google AI Studio (modelos Flash). Ótima qualidade em alemão. Fora da UE, o Google pode usar os textos do plano gratuito para treino.",
+      "description": "Plano gratuito do Google AI Studio (modelos Flash). Ótima qualidade nos idiomas suportados. Fora da UE, o Google pode usar os textos do plano gratuito para treino.",
       "key_url": "https://aistudio.google.com/apikey",
       "key_hint": "Começa com AIza...",
       "needs_key": true,
@@ -290,7 +290,7 @@
       "id": "gemma-4-e4b",
       "name": "Gemma 4 E4B",
       "badge": "Recomendado",
-      "description": "Melhor equilíbrio entre qualidade e velocidade. Muito bom em alemão e português.",
+      "description": "Melhor equilíbrio entre qualidade e velocidade. Muito bom nos idiomas suportados e em português.",
       "repo": "unsloth/gemma-4-E4B-it-GGUF",
       "quants": [
         "Q4_K_M",
